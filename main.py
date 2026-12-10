@@ -46,141 +46,146 @@ TODAY_CATEGORY = CATEGORIES[
 ]
 
 
-def get_category_instruction(category):
-
-    instructions = {
-        "Mysteries and unexplained events": """
-Create an engaging mystery documentary.
-Focus on unexplained events, strange discoveries,
-historical mysteries or unanswered questions.
-Separate confirmed facts from theories.
-Do not turn the video into a general science lesson.
-""",
-
-        "Science and amazing facts": """
-Create an accurate and fascinating science documentary.
-Explain real scientific discoveries, natural phenomena,
-space, technology, physics, biology or amazing facts.
-Do not invent scientific facts.
-""",
-
-        "Fiction and fantasy stories": """
-Create a completely original fictional story.
-Include interesting characters, a setting, a central conflict,
-unexpected developments and a satisfying ending.
-Fantasy elements are allowed.
-This MUST be a STORY, not a science documentary.
-Do not explain how scientific objects or machines work.
-""",
-
-        "Horror stories": """
-Create an original atmospheric horror story.
-Build suspense through characters, setting and events.
-Use mystery and psychological tension.
-Avoid graphic violence and excessive gore.
-This MUST be a horror story, not a science explanation.
-""",
-
-        "Children's bedtime and moral stories": """
-Create a gentle, original children's bedtime or moral story.
-Use simple language, friendly characters and a positive lesson.
-Keep the story safe, warm and age-appropriate.
-This MUST be a children's STORY.
-""",
-
-        "Devotional and Indian mythology stories": """
-Create a respectful devotional or Indian mythology story.
-Focus on meaningful characters, events, values and teachings.
-Respect religious traditions.
-Do not invent religious quotations or present uncertain
-traditions as verified historical facts.
-"""
-    }
-
-    return instructions[category]
-
-
 def generate_script():
 
     print(f"Generating {LANGUAGE} documentary...")
     print(f"Category: {TODAY_CATEGORY}")
-
-    category_instruction = get_category_instruction(TODAY_CATEGORY)
 
     if LANGUAGE == "hindi":
 
         language_instruction = """
 Write the entire narration in natural, fluent Hindi
 using Devanagari script.
-Use simple Indian Hindi suitable for listening.
+
+Use simple, expressive Indian Hindi suitable for listening.
 Keep the title and description in Hindi.
-Write approximately 600 to 750 Hindi words.
+
+Write approximately 1400 to 1700 Hindi words.
 """
 
-        minimum_words = 600
-        maximum_words = 750
+        minimum_words = 1400
+        maximum_words = 1700
 
     else:
 
         language_instruction = """
 Write the entire narration in clear, natural English.
+
 Keep the title and description in English.
-Write approximately 650 to 850 English words.
+
+Write approximately 1500 to 1900 English words.
 """
 
-        minimum_words = 650
-        maximum_words = 850
+        minimum_words = 1500
+        maximum_words = 1900
 
     prompt = f"""
-You are the professional storyteller and documentary
-creator for the YouTube channel Mystery Unlocked.
+You are the lead storyteller and documentary writer
+for the YouTube channel Mystery Unlocked.
 
-TODAY'S SELECTED CATEGORY:
+Your goal is to create exceptionally engaging,
+original and memorable long-form videos.
+
+VIDEO CATEGORY:
 {TODAY_CATEGORY}
 
-MANDATORY CATEGORY INSTRUCTIONS:
-{category_instruction}
+Choose a fresh, interesting and compelling topic
+within this category.
 
-IMPORTANT:
-- Follow today's selected category exactly.
-- Do not select a different category.
-- Do not turn fictional stories into science documentaries.
-- Do not turn science documentaries into fictional stories.
-- The title, description, tags and entire narration
-  must match today's selected category.
-- The narration must genuinely belong to the selected category.
-- Do not simply add the category name to unrelated content.
-- Return the exact selected category in the JSON category field:
-  {TODAY_CATEGORY}
-
+LANGUAGE:
 {language_instruction}
 
-GENERAL REQUIREMENTS:
-- Aim for approximately 5 to 6 minutes of narration.
-- Start with a strong opening hook.
-- Keep the storytelling engaging from beginning to end.
-- Include a satisfying conclusion.
-- Do not present invented facts as real.
+VIDEO DURATION:
+The finished narration should target approximately
+10 to 15 minutes of spoken audio.
+
+OPENING HOOK — EXTREMELY IMPORTANT:
+
+The first 20 to 30 seconds must immediately capture
+the viewer's attention.
+
+Start with one of these:
+- A shocking but truthful discovery.
+- An intriguing mystery.
+- An unexpected event.
+- A powerful question.
+- A dramatic moment from the story.
+
+Do not begin with greetings.
+Do not begin with a long introduction.
+Do not introduce the channel at the beginning.
+Do not waste the opening with unnecessary background.
+
+Create curiosity so viewers feel compelled
+to continue watching.
+
+STORYTELLING REQUIREMENTS:
+
+1. Build a strong beginning, middle and ending.
+2. Introduce the subject naturally and clearly.
+3. Develop the story with interesting details.
+4. Keep viewers curious throughout the narration.
+5. Use suspense, emotional moments and surprises
+   wherever appropriate.
+6. Include meaningful developments throughout.
+7. Use natural transitions between sections.
+8. Include a memorable climax or important discovery.
+9. Finish with a satisfying and meaningful conclusion.
+10. Avoid repetitive sentences and unnecessary filler.
+11. Never stretch a story using meaningless repetition.
+
+CATEGORY-SPECIFIC RULES:
+
 - Science must be scientifically responsible.
+- Mysteries must distinguish established facts
+  from theories and speculation.
 - Fiction must be clearly fictional.
 - Horror must avoid graphic violence.
-- Children's stories must be gentle, safe and age-appropriate.
+- Children's stories must be gentle, safe,
+  entertaining and age-appropriate.
 - Devotional stories must be respectful.
-- Do not invent religious quotations or claim uncertain
-  traditions as facts.
-- Avoid unnecessary repetition.
-- Do not make the narration too short.
+- Do not invent religious quotations.
+- Do not present uncertain traditions as established facts.
+
+RETENTION:
+
+Create natural curiosity throughout the video.
+Use occasional intriguing questions and story developments.
+Do not reveal the entire mystery too early.
+Give viewers a reason to keep listening.
+
+QUALITY:
+
+Write narration that sounds natural when spoken aloud.
+Avoid robotic language.
+Avoid unnecessary headings inside the narration.
+Use clear paragraphs.
+Make every section contribute something valuable.
+
+ENDING:
+
+Give the viewer a satisfying conclusion.
+For educational and mystery videos, leave one memorable
+idea or thought.
+For fictional and children's stories, provide an
+emotionally satisfying ending.
 
 Return valid JSON with exactly these fields:
-title, description, tags, narration, category, made_for_kids.
+
+title,
+description,
+tags,
+narration,
+category,
+made_for_kids
 
 Set made_for_kids to true only for children's bedtime
 and moral stories. Otherwise set it to false.
 
-Set category to exactly:
-{TODAY_CATEGORY}
-
 Set tags as a JSON array of strings.
+
+Do not include Markdown fences around the JSON.
+Do not add explanations outside the JSON.
 """
 
     for model in SCRIPT_MODELS:
@@ -221,22 +226,13 @@ Set tags as a JSON array of strings.
                 for field in required:
 
                     if field not in data:
-
                         raise ValueError(
                             f"Missing field: {field}"
                         )
 
-                if data["category"] != TODAY_CATEGORY:
-
-                    raise ValueError(
-                        "Generated category does not match "
-                        f"today's category: {TODAY_CATEGORY}"
-                    )
-
                 narration = data["narration"]
 
                 if not isinstance(narration, str) or not narration.strip():
-
                     raise ValueError(
                         "Narration is empty or invalid"
                     )
@@ -255,15 +251,8 @@ Set tags as a JSON array of strings.
                     )
 
                 if not isinstance(data["tags"], list):
-
                     raise ValueError(
                         "Tags must be a JSON array"
-                    )
-
-                if not isinstance(data["made_for_kids"], bool):
-
-                    raise ValueError(
-                        "made_for_kids must be true or false"
                     )
 
                 data["language"] = LANGUAGE
@@ -298,7 +287,9 @@ Set tags as a JSON array of strings.
 
                     wait_time = 30 * (2 ** attempt)
 
-                    print(f"Waiting {wait_time} seconds...")
+                    print(
+                        f"Waiting {wait_time} seconds..."
+                    )
 
                     time.sleep(wait_time)
 
@@ -307,8 +298,8 @@ Set tags as a JSON array of strings.
         )
 
     raise RuntimeError(
-        f"All {len(SCRIPT_MODELS)} Gemini models failed "
-        "after 5 attempts each. Please try again later."
+        "All configured Gemini models failed after 5 attempts each. "
+        "Please try again later."
     )
 
 
@@ -326,7 +317,8 @@ def generate_voice(narration):
                 "annotations": [{
                     "type": "speech_metadata",
                     "style": (
-                        "Deep, calm, engaging male documentary narration"
+                        "Deep, calm, engaging male documentary narration "
+                        "with expressive storytelling and natural pacing"
                     )
                 }]
             }]
@@ -342,10 +334,7 @@ def generate_voice(narration):
     audio = interaction.output_audio
 
     if not audio or not audio.data:
-
-        raise RuntimeError(
-            "No audio was generated"
-        )
+        raise RuntimeError("No audio was generated")
 
     with open(
         OUTPUT / "narration.wav",
@@ -363,9 +352,7 @@ def main():
 
     data = generate_script()
 
-    generate_voice(
-        data["narration"]
-    )
+    generate_voice(data["narration"])
 
     print(
         "Content generation completed successfully."
@@ -373,5 +360,4 @@ def main():
 
 
 if __name__ == "__main__":
-
     main()
