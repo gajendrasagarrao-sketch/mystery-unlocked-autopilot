@@ -46,10 +46,195 @@ TODAY_CATEGORY = CATEGORIES[
 ]
 
 
+def get_word_limits():
+
+    if LANGUAGE == "hindi":
+        return 1400, 1700, 1550
+
+    return 1500, 1900, 1700
+
+
+def count_words(text):
+
+    return len(text.split())
+
+
+def request_json(model, prompt):
+
+    response_text = ""
+
+    for chunk in client.models.generate_content_stream(
+        model=model,
+        contents=prompt,
+        config={
+            "response_mime_type": "application/json"
+        }
+    ):
+
+        if chunk.text:
+            response_text += chunk.text
+
+    if not response_text.strip():
+        raise RuntimeError("Gemini returned an empty response")
+
+    return json.loads(response_text)
+
+
+def validate_script(data):
+
+    required = [
+        "title",
+        "description",
+        "tags",
+        "narration",
+        "category",
+        "made_for_kids"
+    ]
+
+    for field in required:
+
+        if field not in data:
+            raise ValueError(f"Missing field: {field}")
+
+    if not isinstance(data["narration"], str):
+        raise ValueError("Narration must be text")
+
+    if not data["narration"].strip():
+        raise ValueError("Narration is empty")
+
+    if not isinstance(data["tags"], list):
+        raise ValueError("Tags must be a JSON array")
+
+    return data
+
+
+def correct_script_length(model, data, minimum_words,
+                          maximum_words, target_words):
+
+    narration = data["narration"]
+    current_words = count_words(narration)
+
+    print(
+        f"Checking script length: {current_words} words"
+    )
+
+    if minimum_words <= current_words <= maximum_words:
+        return data
+
+    print("Script is outside the required word range.")
+    print("Requesting a length correction from Gemini...")
+
+    if LANGUAGE == "hindi":
+
+        language_rule = (
+            "Write entirely in natural Hindi using Devanagari script. "
+            "Do not use English to increase the word count."
+        )
+
+    else:
+
+        language_rule = (
+            "Write entirely in clear, natural English."
+        )
+
+    correction_prompt = f"""
+You are revising a YouTube documentary narration
+for the channel Mystery Unlocked.
+
+The existing narration has {current_words} words.
+
+It must be rewritten to contain between
+{minimum_words} and {maximum_words} words.
+
+Aim for approximately {target_words} words.
+
+LANGUAGE:
+{language_rule}
+
+IMPORTANT:
+1. Rewrite the complete narration.
+2. If it is too short, add meaningful details,
+   explanations, scenes, examples and developments.
+3. If it is too long, remove repetition and unnecessary details.
+4. Never add meaningless filler.
+5. Preserve the original topic and central story.
+6. Preserve the strong opening hook.
+7. Preserve suspense, emotional moments and the conclusion.
+8. Keep the narration natural when spoken aloud.
+9. Do not add headings that are not meant to be narrated.
+10. Do not change the title or video topic.
+
+EXISTING NARRATION:
+
+{narration}
+
+Return valid JSON with exactly these fields:
+
+title,
+description,
+tags,
+narration,
+category,
+made_for_kids
+
+Keep the existing title, description, tags,
+category and made_for_kids values.
+
+The corrected narration MUST contain
+between {minimum_words} and {maximum_words} words.
+
+Do not include Markdown fences or explanations.
+"""
+
+    corrected = request_json(model, correction_prompt)
+
+    validate_script(corrected)
+
+    corrected_words = count_words(corrected["narration"])
+
+    print(
+        f"Corrected narration word count: {corrected_words}"
+    )
+
+    if not minimum_words <= corrected_words <= maximum_words:
+
+        raise ValueError(
+            f"Corrected narration has {corrected_words} words. "
+            f"Required: {minimum_words}-{maximum_words}."
+        )
+
+    return corrected
+
+
+def save_script(data):
+
+    data["language"] = LANGUAGE
+    data["category"] = TODAY_CATEGORY
+
+    with open(
+        OUTPUT / "script.json",
+        "w",
+        encoding="utf-8"
+    ) as file:
+
+        json.dump(
+            data,
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
+
+    print("Script saved successfully.")
+
+
 def generate_script():
 
     print(f"Generating {LANGUAGE} documentary...")
     print(f"Category: {TODAY_CATEGORY}")
+
+    minimum_words, maximum_words, target_words = (
+        get_word_limits()
+    )
 
     if LANGUAGE == "hindi":
 
@@ -58,13 +243,11 @@ Write the entire narration in natural, fluent Hindi
 using Devanagari script.
 
 Use simple, expressive Indian Hindi suitable for listening.
+
 Keep the title and description in Hindi.
 
-Write approximately 1400 to 1700 Hindi words.
+Do not write the narration in English.
 """
-
-        minimum_words = 1400
-        maximum_words = 1700
 
     else:
 
@@ -72,19 +255,14 @@ Write approximately 1400 to 1700 Hindi words.
 Write the entire narration in clear, natural English.
 
 Keep the title and description in English.
-
-Write approximately 1500 to 1900 English words.
 """
-
-        minimum_words = 1500
-        maximum_words = 1900
 
     prompt = f"""
 You are the lead storyteller and documentary writer
 for the YouTube channel Mystery Unlocked.
 
-Your goal is to create exceptionally engaging,
-original and memorable long-form videos.
+Create an exceptionally engaging, original
+and memorable long-form YouTube narration.
 
 VIDEO CATEGORY:
 {TODAY_CATEGORY}
@@ -95,9 +273,21 @@ within this category.
 LANGUAGE:
 {language_instruction}
 
+STRICT WORD COUNT REQUIREMENT:
+
+The narration must contain between
+{minimum_words} and {maximum_words} words.
+
+Aim for approximately {target_words} words.
+
+Do not produce a short summary.
+Do not stop the story prematurely.
+Complete the entire story or documentary.
+
 VIDEO DURATION:
-The finished narration should target approximately
-10 to 15 minutes of spoken audio.
+
+Target approximately 10 to 15 minutes
+of spoken narration.
 
 OPENING HOOK — EXTREMELY IMPORTANT:
 
@@ -199,77 +389,33 @@ Do not add explanations outside the JSON.
                     f"using {model}..."
                 )
 
-                response_text = ""
+                data = request_json(model, prompt)
 
-                for chunk in client.models.generate_content_stream(
-                    model=model,
-                    contents=prompt,
-                    config={
-                        "response_mime_type": "application/json"
-                    }
-                ):
+                validate_script(data)
 
-                    if chunk.text:
-                        response_text += chunk.text
-
-                data = json.loads(response_text)
-
-                required = [
-                    "title",
-                    "description",
-                    "tags",
-                    "narration",
-                    "category",
-                    "made_for_kids"
-                ]
-
-                for field in required:
-
-                    if field not in data:
-                        raise ValueError(
-                            f"Missing field: {field}"
-                        )
-
-                narration = data["narration"]
-
-                if not isinstance(narration, str) or not narration.strip():
-                    raise ValueError(
-                        "Narration is empty or invalid"
-                    )
-
-                word_count = len(narration.split())
+                word_count = count_words(data["narration"])
 
                 print(
-                    f"Narration word count: {word_count}"
+                    f"Initial narration word count: {word_count}"
                 )
 
-                if not minimum_words <= word_count <= maximum_words:
+                data = correct_script_length(
+                    model,
+                    data,
+                    minimum_words,
+                    maximum_words,
+                    target_words
+                )
+
+                final_count = count_words(data["narration"])
+
+                if not minimum_words <= final_count <= maximum_words:
 
                     raise ValueError(
-                        f"Narration length invalid: {word_count} words. "
-                        f"Required: {minimum_words}-{maximum_words}."
+                        f"Final narration has {final_count} words."
                     )
 
-                if not isinstance(data["tags"], list):
-                    raise ValueError(
-                        "Tags must be a JSON array"
-                    )
-
-                data["language"] = LANGUAGE
-                data["category"] = TODAY_CATEGORY
-
-                with open(
-                    OUTPUT / "script.json",
-                    "w",
-                    encoding="utf-8"
-                ) as file:
-
-                    json.dump(
-                        data,
-                        file,
-                        indent=2,
-                        ensure_ascii=False
-                    )
+                save_script(data)
 
                 print(f"Script generated using {model}")
                 print("Script generated successfully.")
@@ -298,8 +444,8 @@ Do not add explanations outside the JSON.
         )
 
     raise RuntimeError(
-        "All configured Gemini models failed after 5 attempts each. "
-        "Please try again later."
+        "All configured Gemini models failed after "
+        "5 attempts each. Please try again later."
     )
 
 
