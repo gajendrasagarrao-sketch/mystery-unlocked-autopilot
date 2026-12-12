@@ -6,6 +6,7 @@ from pathlib import Path
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from googleapiclient.errors import HttpError
 
 OUTPUT = Path("output")
 
@@ -24,9 +25,6 @@ def upload_video():
 
     if not VIDEO_FILE.exists():
         raise FileNotFoundError("Video file not found")
-
-    if not THUMBNAIL_FILE.exists():
-        raise FileNotFoundError("Thumbnail file not found")
 
     if not SCRIPT_FILE.exists():
         raise FileNotFoundError("Script file not found")
@@ -103,17 +101,30 @@ def upload_video():
 
     print("Uploading custom thumbnail...")
 
-    thumbnail_media = MediaFileUpload(
-        str(THUMBNAIL_FILE),
-        mimetype="image/jpeg"
-    )
+    if THUMBNAIL_FILE.exists():
 
-    youtube.thumbnails().set(
-        videoId=video_id,
-        media_body=thumbnail_media
-    ).execute()
+        try:
+            thumbnail_media = MediaFileUpload(
+                str(THUMBNAIL_FILE),
+                mimetype="image/jpeg"
+            )
 
-    print("Custom thumbnail uploaded successfully!")
+            youtube.thumbnails().set(
+                videoId=video_id,
+                media_body=thumbnail_media
+            ).execute()
+
+            print("Custom thumbnail uploaded successfully!")
+
+        except HttpError as error:
+            print("WARNING: Thumbnail upload failed.")
+            print("The video was uploaded successfully.")
+            print("You can upload the thumbnail manually later.")
+            print("YouTube error:", error)
+
+    else:
+        print("WARNING: Thumbnail file not found.")
+        print("Video upload was successful.")
 
     print(
         "YouTube video link:",
