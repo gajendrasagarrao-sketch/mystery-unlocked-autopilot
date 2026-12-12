@@ -21,6 +21,7 @@ AUDIO_FILE = OUTPUT / "narration.wav"
 SCRIPT_FILE = OUTPUT / "script.json"
 SUBTITLE_FILE = OUTPUT / "subtitles.srt"
 THUMBNAIL_FILE = OUTPUT / "thumbnail.jpg"
+THUMBNAIL_TITLE_FILE = OUTPUT / "thumbnail-title.txt"
 
 MUSIC_FILE = ASSETS_DIR / "background-music.mp3"
 
@@ -56,7 +57,7 @@ def run_command(command):
             "Command failed:\n"
             + " ".join(command)
             + "\n"
-            + result.stderr[-3000:]
+            + result.stderr[-4000:]
         )
 
 
@@ -82,6 +83,9 @@ def load_script():
 
     if not data.get("narration"):
         raise ValueError("Narration is missing")
+
+    if not data.get("title"):
+        raise ValueError("Video title is missing")
 
     return data
 
@@ -336,16 +340,12 @@ def get_scenes(data):
 
 def calculate_scene_durations(scenes, narration, total_duration):
 
-    total_words = max(len(narration.split()), 1)
-
     weights = []
 
     for scene in scenes:
 
         excerpt = scene["narration_excerpt"]
 
-        # Use excerpt length as an approximate scene weight.
-        # This does not require exact speech alignment.
         weight = max(len(excerpt.split()), 1)
 
         weights.append(weight)
@@ -357,13 +357,11 @@ def calculate_scene_durations(scenes, narration, total_duration):
         for weight in weights
     ]
 
-    # Keep all durations positive.
     durations = [
         max(duration, 1.0)
         for duration in durations
     ]
 
-    # Correct rounding so the total matches the narration.
     difference = total_duration - sum(durations)
 
     durations[-1] += difference
@@ -409,12 +407,10 @@ def download_scene_clips(data):
 
         visual_prompt = scene["visual_prompt"]
 
-        # Try the AI-generated search description first.
         video_url = search_pixabay_video(
             visual_prompt
         )
 
-        # Try category-based footage if the specific search fails.
         if not video_url:
 
             fallback = fallback_terms[
@@ -427,7 +423,6 @@ def download_scene_clips(data):
                 fallback
             )
 
-        # Retry one additional fallback if necessary.
         if not video_url:
 
             video_url = search_pixabay_video(
@@ -661,7 +656,7 @@ def create_subtitles(narration, duration):
 
 def escape_filter_path(path):
 
-    path = str(path.resolve())
+    path = str(Path(path).resolve())
 
     path = path.replace("\\", "/")
     path = path.replace(":", r"\:")
@@ -754,6 +749,38 @@ def create_video(silent_video, duration):
 
 
 # ============================================================
+# THUMBNAIL TITLE WRAPPING
+# ============================================================
+
+def wrap_thumbnail_title(title, max_characters=30):
+
+    words = str(title).split()
+
+    lines = []
+    current_line = ""
+
+    for word in words:
+
+        if not current_line:
+
+            current_line = word
+
+        elif len(current_line) + len(word) + 1 <= max_characters:
+
+            current_line += " " + word
+
+        else:
+
+            lines.append(current_line)
+            current_line = word
+
+    if current_line:
+        lines.append(current_line)
+
+    return "\n".join(lines[:4])
+
+
+# ============================================================
 # THUMBNAIL
 # ============================================================
 
@@ -773,16 +800,23 @@ def create_thumbnail(title):
         str(temporary_frame)
     ])
 
-    safe_title = re.sub(
-        r"[\r\n]+",
-        " ",
-        title
-    ).strip()
+    # Save title as a separate UTF-8 file.
+    # This avoids complicated FFmpeg escaping problems
+    # with apostrophes, colons, Hindi and other characters.
 
-    safe_title = safe_title.replace("\\", "\\\\")
-    safe_title = safe_title.replace(":", "\\:")
-    safe_title = safe_title.replace("'", "\\'")
-    safe_title = safe_title.replace("%", "\\%")
+    wrapped_title = wrap_thumbnail_title(title)
+
+    with open(
+        THUMBNAIL_TITLE_FILE,
+        "w",
+        encoding="utf-8"
+    ) as file:
+
+        file.write(wrapped_title)
+
+    title_path = escape_filter_path(
+        THUMBNAIL_TITLE_FILE
+    )
 
     font_candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -798,21 +832,27 @@ def create_thumbnail(title):
         None
     )
 
+    # Important:
+    # Each drawtext option is separated by exactly one colon.
+    # There is no trailing colon before fontfile.
+
     draw_options = (
-        "drawbox=x=0:y=480:w=1280:h=240:"
-        "color=black@0.65:t=fill,"
-        f"drawtext=text='{safe_title}':"
+        "drawbox=x=0:y=430:w=1280:h=290:"
+        "color=black@0.72:t=fill,"
+        f"drawtext=textfile='{title_path}':"
         "fontcolor=white:"
-        "fontsize=48:"
-        "line_spacing=10:"
+        "fontsize=46:"
+        "line_spacing=12:"
         "x=(w-text_w)/2:"
-        "y=520:"
+        "y=465"
     )
 
     if font:
 
+        font_path = escape_filter_path(font)
+
         draw_options += (
-            f":fontfile='{escape_filter_path(Path(font))}'"
+            f":fontfile='{font_path}'"
         )
 
     run_command([
