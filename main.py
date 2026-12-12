@@ -5,7 +5,13 @@ import base64
 import time
 from datetime import date
 from pathlib import Path
+
 from google import genai
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
 API_KEY = os.environ.get("GEMINI_API_KEY")
 LANGUAGE = os.environ.get("VIDEO_LANGUAGE", "English").strip().lower()
@@ -46,6 +52,10 @@ TODAY_CATEGORY = CATEGORIES[
 ]
 
 
+# ============================================================
+# WORD COUNT
+# ============================================================
+
 def get_word_limits():
 
     if LANGUAGE == "hindi":
@@ -58,6 +68,37 @@ def count_words(text):
 
     return len(text.split())
 
+
+# ============================================================
+# LANGUAGE INSTRUCTIONS
+# ============================================================
+
+def get_language_instruction():
+
+    if LANGUAGE == "hindi":
+
+        return """
+Write the entire narration in natural, fluent Hindi
+using Devanagari script.
+
+Use simple, expressive Indian Hindi suitable for listening.
+
+Keep the title and description in Hindi.
+
+Do not use English words merely to increase the word count.
+Use English only for unavoidable proper nouns or technical terms.
+"""
+
+    return """
+Write the entire narration in clear, natural English.
+
+Keep the title and description in English.
+"""
+
+
+# ============================================================
+# GEMINI JSON REQUEST
+# ============================================================
 
 def request_json(model, prompt):
 
@@ -77,10 +118,41 @@ def request_json(model, prompt):
     if not response_text.strip():
         raise RuntimeError("Gemini returned an empty response")
 
-    return json.loads(response_text)
+    response_text = response_text.strip()
 
+    # Remove accidental Markdown fences if returned.
+    if response_text.startswith("```"):
+
+        response_text = response_text.replace(
+            "```json", "", 1
+        )
+
+        if response_text.startswith("```"):
+            response_text = response_text[3:]
+
+        if response_text.endswith("```"):
+            response_text = response_text[:-3]
+
+        response_text = response_text.strip()
+
+    try:
+        return json.loads(response_text)
+
+    except json.JSONDecodeError as error:
+
+        raise ValueError(
+            f"Gemini returned invalid JSON: {error}"
+        )
+
+
+# ============================================================
+# SCRIPT VALIDATION
+# ============================================================
 
 def validate_script(data):
+
+    if not isinstance(data, dict):
+        raise ValueError("Gemini response must be a JSON object")
 
     required = [
         "title",
@@ -96,73 +168,113 @@ def validate_script(data):
         if field not in data:
             raise ValueError(f"Missing field: {field}")
 
-    if not isinstance(data["narration"], str):
-        raise ValueError("Narration must be text")
+    for field in ("title", "description", "narration"):
 
-    if not data["narration"].strip():
-        raise ValueError("Narration is empty")
+        if not isinstance(data[field], str):
+            raise ValueError(f"{field} must be text")
+
+        if not data[field].strip():
+            raise ValueError(f"{field} is empty")
 
     if not isinstance(data["tags"], list):
         raise ValueError("Tags must be a JSON array")
 
+    if not all(isinstance(tag, str) for tag in data["tags"]):
+        raise ValueError("Every tag must be text")
+
+    if not isinstance(data["made_for_kids"], bool):
+        raise ValueError("made_for_kids must be true or false")
+
     return data
 
 
-def correct_script_length(model, data, minimum_words,
-                          maximum_words, target_words):
+# ============================================================
+# SCRIPT LENGTH CORRECTION
+# ============================================================
+
+def correct_script_length(
+    model,
+    data,
+    minimum_words,
+    maximum_words,
+    target_words
+):
 
     narration = data["narration"]
     current_words = count_words(narration)
 
-    print(
-        f"Checking script length: {current_words} words"
-    )
-
     if minimum_words <= current_words <= maximum_words:
+
+        print(
+            f"Script length accepted: {current_words} words"
+        )
+
         return data
 
-    print("Script is outside the required word range.")
-    print("Requesting a length correction from Gemini...")
+    print(
+        f"Script has {current_words} words. "
+        "Requesting correction..."
+    )
 
-    if LANGUAGE == "hindi":
+    if current_words < minimum_words:
 
-        language_rule = (
-            "Write entirely in natural Hindi using Devanagari script. "
-            "Do not use English to increase the word count."
-        )
+        correction_direction = f"""
+The narration is TOO SHORT.
+
+Expand it naturally to approximately {target_words} words.
+
+Add meaningful explanations, examples, story developments,
+historical context where relevant, and engaging details.
+
+Do not repeat existing paragraphs.
+Do not add meaningless filler.
+"""
 
     else:
 
-        language_rule = (
-            "Write entirely in clear, natural English."
-        )
+        correction_direction = f"""
+The narration is TOO LONG.
+
+Reduce it naturally to approximately {target_words} words.
+
+Remove repetition, unnecessary explanations and weak passages.
+
+Preserve the important facts, emotional moments,
+story developments and conclusion.
+"""
 
     correction_prompt = f"""
-You are revising a YouTube documentary narration
+You are an expert YouTube storyteller and documentary writer
 for the channel Mystery Unlocked.
 
-The existing narration has {current_words} words.
-
-It must be rewritten to contain between
-{minimum_words} and {maximum_words} words.
-
-Aim for approximately {target_words} words.
+Your task is to improve the length of an existing narration.
 
 LANGUAGE:
-{language_rule}
+{get_language_instruction()}
 
-IMPORTANT:
-1. Rewrite the complete narration.
-2. If it is too short, add meaningful details,
-   explanations, scenes, examples and developments.
-3. If it is too long, remove repetition and unnecessary details.
-4. Never add meaningless filler.
-5. Preserve the original topic and central story.
-6. Preserve the strong opening hook.
-7. Preserve suspense, emotional moments and the conclusion.
-8. Keep the narration natural when spoken aloud.
-9. Do not add headings that are not meant to be narrated.
-10. Do not change the title or video topic.
+CURRENT WORD COUNT:
+{current_words}
+
+REQUIRED WORD COUNT:
+Between {minimum_words} and {maximum_words} words.
+
+TARGET:
+Approximately {target_words} words.
+
+INSTRUCTIONS:
+
+{correction_direction}
+
+1. Rewrite the COMPLETE narration.
+2. Preserve the original topic.
+3. Preserve the opening hook.
+4. Maintain suspense and viewer engagement.
+5. Keep the language natural when spoken aloud.
+6. Avoid repetition and meaningless filler.
+7. Do not introduce unsupported facts.
+8. Distinguish facts from beliefs and speculation.
+9. Do not add headings that should not be narrated.
+10. Finish the story or documentary properly.
 
 EXISTING NARRATION:
 
@@ -177,42 +289,87 @@ narration,
 category,
 made_for_kids
 
-Keep the existing title, description, tags,
-category and made_for_kids values.
+Keep the existing title, description, tags, category
+and made_for_kids values unchanged.
 
-The corrected narration MUST contain
-between {minimum_words} and {maximum_words} words.
+The corrected narration MUST contain between
+{minimum_words} and {maximum_words} words.
 
 Do not include Markdown fences or explanations.
 """
 
-    corrected = request_json(model, correction_prompt)
+    # Two independent correction attempts.
+    for attempt in range(2):
 
-    validate_script(corrected)
+        try:
 
-    corrected_words = count_words(corrected["narration"])
+            print(
+                f"Length correction attempt {attempt + 1} of 2 "
+                f"using {model}..."
+            )
 
-    print(
-        f"Corrected narration word count: {corrected_words}"
+            corrected = request_json(
+                model,
+                correction_prompt
+            )
+
+            validate_script(corrected)
+
+            corrected_words = count_words(
+                corrected["narration"]
+            )
+
+            print(
+                f"Corrected narration: {corrected_words} words"
+            )
+
+            if minimum_words <= corrected_words <= maximum_words:
+
+                print("Corrected script accepted.")
+
+                return corrected
+
+            print(
+                "Corrected script is still outside "
+                "the required word range."
+            )
+
+        except Exception as error:
+
+            print(
+                f"Correction attempt {attempt + 1} failed: {error}"
+            )
+
+        if attempt == 0:
+            time.sleep(20)
+
+    raise ValueError(
+        "Gemini could not correct the narration "
+        f"to {minimum_words}-{maximum_words} words."
     )
 
-    if not minimum_words <= corrected_words <= maximum_words:
 
-        raise ValueError(
-            f"Corrected narration has {corrected_words} words. "
-            f"Required: {minimum_words}-{maximum_words}."
-        )
-
-    return corrected
-
+# ============================================================
+# SAVE SCRIPT
+# ============================================================
 
 def save_script(data):
 
     data["language"] = LANGUAGE
     data["category"] = TODAY_CATEGORY
 
+    # Children's stories are designated as made for kids.
+    # All other categories are designated as not made for kids.
+    data["made_for_kids"] = (
+        TODAY_CATEGORY == "Children's bedtime and moral stories"
+    )
+
+    script_path = OUTPUT / "script.json"
+
+    temporary_path = OUTPUT / "script.tmp"
+
     with open(
-        OUTPUT / "script.json",
+        temporary_path,
         "w",
         encoding="utf-8"
     ) as file:
@@ -224,38 +381,21 @@ def save_script(data):
             ensure_ascii=False
         )
 
+    # Replace the previous script only after a successful save.
+    temporary_path.replace(script_path)
+
     print("Script saved successfully.")
 
 
-def generate_script():
+# ============================================================
+# GENERATE SCRIPT PROMPT
+# ============================================================
 
-    print(f"Generating {LANGUAGE} documentary...")
-    print(f"Category: {TODAY_CATEGORY}")
+def create_script_prompt():
 
     minimum_words, maximum_words, target_words = (
         get_word_limits()
     )
-
-    if LANGUAGE == "hindi":
-
-        language_instruction = """
-Write the entire narration in natural, fluent Hindi
-using Devanagari script.
-
-Use simple, expressive Indian Hindi suitable for listening.
-
-Keep the title and description in Hindi.
-
-Do not write the narration in English.
-"""
-
-    else:
-
-        language_instruction = """
-Write the entire narration in clear, natural English.
-
-Keep the title and description in English.
-"""
 
     prompt = f"""
 You are the lead storyteller and documentary writer
@@ -265,17 +405,19 @@ Create an exceptionally engaging, original
 and memorable long-form YouTube narration.
 
 VIDEO CATEGORY:
+
 {TODAY_CATEGORY}
 
 Choose a fresh, interesting and compelling topic
 within this category.
 
 LANGUAGE:
-{language_instruction}
+
+{get_language_instruction()}
 
 STRICT WORD COUNT REQUIREMENT:
 
-The narration must contain between
+The narration MUST contain between
 {minimum_words} and {maximum_words} words.
 
 Aim for approximately {target_words} words.
@@ -295,70 +437,107 @@ The first 20 to 30 seconds must immediately capture
 the viewer's attention.
 
 Start with one of these:
-- A shocking but truthful discovery.
+
 - An intriguing mystery.
 - An unexpected event.
 - A powerful question.
-- A dramatic moment from the story.
+- A dramatic moment.
+- A surprising but truthful discovery.
 
 Do not begin with greetings.
 Do not begin with a long introduction.
 Do not introduce the channel at the beginning.
 Do not waste the opening with unnecessary background.
 
-Create curiosity so viewers feel compelled
-to continue watching.
+Create curiosity so viewers want to continue watching.
 
 STORYTELLING REQUIREMENTS:
 
 1. Build a strong beginning, middle and ending.
 2. Introduce the subject naturally and clearly.
-3. Develop the story with interesting details.
+3. Develop the story with meaningful details.
 4. Keep viewers curious throughout the narration.
 5. Use suspense, emotional moments and surprises
    wherever appropriate.
 6. Include meaningful developments throughout.
-7. Use natural transitions between sections.
+7. Use natural transitions.
 8. Include a memorable climax or important discovery.
-9. Finish with a satisfying and meaningful conclusion.
+9. Finish with a satisfying conclusion.
 10. Avoid repetitive sentences and unnecessary filler.
 11. Never stretch a story using meaningless repetition.
+12. Make the narration engaging when heard without visuals.
+13. Use paragraphs suitable for voice narration.
 
 CATEGORY-SPECIFIC RULES:
 
-- Science must be scientifically responsible.
-- Mysteries must distinguish established facts
-  from theories and speculation.
-- Fiction must be clearly fictional.
-- Horror must avoid graphic violence.
-- Children's stories must be gentle, safe,
-  entertaining and age-appropriate.
-- Devotional stories must be respectful.
-- Do not invent religious quotations.
-- Do not present uncertain traditions as established facts.
+MYSTERIES:
+Distinguish established facts from theories and speculation.
+Never present rumours as confirmed facts.
+
+SCIENCE:
+Use scientifically responsible explanations.
+Do not invent experiments or discoveries.
+
+FICTION AND FANTASY:
+Create original characters, settings and events.
+Make the fictional nature clear in the description.
+
+HORROR:
+Build atmosphere and suspense.
+Avoid graphic violence and excessive gore.
+
+CHILDREN'S STORIES:
+Use gentle, safe, age-appropriate language.
+Include an entertaining plot and meaningful moral.
+Avoid frightening or unsuitable content.
+
+DEVOTIONAL AND INDIAN MYTHOLOGY:
+Be respectful of religious traditions.
+Do not invent religious quotations.
+Do not present uncertain traditions as established facts.
+Distinguish traditional beliefs from historical evidence.
 
 RETENTION:
 
 Create natural curiosity throughout the video.
+
 Use occasional intriguing questions and story developments.
-Do not reveal the entire mystery too early.
+
+Do not reveal every mystery too early.
+
 Give viewers a reason to keep listening.
 
 QUALITY:
 
 Write narration that sounds natural when spoken aloud.
+
 Avoid robotic language.
+
 Avoid unnecessary headings inside the narration.
+
 Use clear paragraphs.
+
 Make every section contribute something valuable.
 
 ENDING:
 
 Give the viewer a satisfying conclusion.
+
 For educational and mystery videos, leave one memorable
 idea or thought.
+
 For fictional and children's stories, provide an
 emotionally satisfying ending.
+
+FINAL WORD COUNT CHECK:
+
+Before returning your answer, check the narration length.
+
+If it is too short, expand it with meaningful content.
+
+If it is too long, remove repetition.
+
+Do not return a narration outside the required word range.
 
 Return valid JSON with exactly these fields:
 
@@ -369,34 +548,60 @@ narration,
 category,
 made_for_kids
 
-Set made_for_kids to true only for children's bedtime
-and moral stories. Otherwise set it to false.
+Set made_for_kids to true only for
+Children's bedtime and moral stories.
 
 Set tags as a JSON array of strings.
 
-Do not include Markdown fences around the JSON.
+Do not include Markdown fences.
+
 Do not add explanations outside the JSON.
 """
 
+    return prompt
+
+
+# ============================================================
+# SCRIPT GENERATION WITH MODEL FALLBACK
+# ============================================================
+
+def generate_script():
+
+    print(f"Generating {LANGUAGE} documentary...")
+    print(f"Category: {TODAY_CATEGORY}")
+
+    minimum_words, maximum_words, target_words = (
+        get_word_limits()
+    )
+
+    prompt = create_script_prompt()
+
     for model in SCRIPT_MODELS:
+
+        print("")
+        print(f"Trying Gemini model: {model}")
 
         for attempt in range(5):
 
             try:
 
                 print(
-                    f"Attempt {attempt + 1} of 5 "
-                    f"using {model}..."
+                    f"Generation attempt {attempt + 1} of 5..."
                 )
 
-                data = request_json(model, prompt)
+                data = request_json(
+                    model,
+                    prompt
+                )
 
                 validate_script(data)
 
-                word_count = count_words(data["narration"])
+                initial_words = count_words(
+                    data["narration"]
+                )
 
                 print(
-                    f"Initial narration word count: {word_count}"
+                    f"Initial narration word count: {initial_words}"
                 )
 
                 data = correct_script_length(
@@ -407,18 +612,24 @@ Do not add explanations outside the JSON.
                     target_words
                 )
 
-                final_count = count_words(data["narration"])
+                final_words = count_words(
+                    data["narration"]
+                )
 
-                if not minimum_words <= final_count <= maximum_words:
+                if not minimum_words <= final_words <= maximum_words:
 
                     raise ValueError(
-                        f"Final narration has {final_count} words."
+                        f"Final narration has {final_words} words. "
+                        f"Required: {minimum_words}-{maximum_words}."
                     )
 
                 save_script(data)
 
-                print(f"Script generated using {model}")
-                print("Script generated successfully.")
+                print(f"Script generated using {model}.")
+                print(
+                    f"Final narration length: {final_words} words."
+                )
+                print("Script generation completed successfully.")
 
                 return data
 
@@ -434,20 +645,24 @@ Do not add explanations outside the JSON.
                     wait_time = 30 * (2 ** attempt)
 
                     print(
-                        f"Waiting {wait_time} seconds..."
+                        f"Waiting {wait_time} seconds before retry..."
                     )
 
                     time.sleep(wait_time)
 
         print(
-            f"{model} unavailable. Trying the next model..."
+            f"{model} failed. Trying the next configured model..."
         )
 
     raise RuntimeError(
-        "All configured Gemini models failed after "
-        "5 attempts each. Please try again later."
+        "All configured Gemini models failed. "
+        "Please try again later."
     )
 
+
+# ============================================================
+# VOICE GENERATION
+# ============================================================
 
 def generate_voice(narration):
 
@@ -482,8 +697,10 @@ def generate_voice(narration):
     if not audio or not audio.data:
         raise RuntimeError("No audio was generated")
 
+    audio_path = OUTPUT / "narration.wav"
+
     with open(
-        OUTPUT / "narration.wav",
+        audio_path,
         "wb"
     ) as file:
 
@@ -494,15 +711,22 @@ def generate_voice(narration):
     print("Narration generated successfully.")
 
 
+# ============================================================
+# MAIN
+# ============================================================
+
 def main():
 
     data = generate_script()
 
-    generate_voice(data["narration"])
-
-    print(
-        "Content generation completed successfully."
+    generate_voice(
+        data["narration"]
     )
+
+    print("")
+    print("====================================")
+    print("CONTENT GENERATION COMPLETED")
+    print("====================================")
 
 
 if __name__ == "__main__":
