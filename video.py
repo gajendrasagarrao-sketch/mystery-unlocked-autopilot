@@ -807,7 +807,6 @@ def create_thumbnail(title):
         "line_spacing=10:"
         "x=(w-text_w)/2:"
         "y=520:"
-        "max_glyph_a2b=1"
     )
 
     if font:
