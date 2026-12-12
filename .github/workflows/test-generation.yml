@@ -37,13 +37,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg and subtitle fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-dejavu-core fontconfig
+          sudo fc-cache -f
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Generate script and narration
@@ -52,7 +54,7 @@ jobs:
         run: |
           python main.py
 
-      - name: Create video
+      - name: Create video and thumbnail
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: |
@@ -72,6 +74,9 @@ jobs:
           name: mystery-unlocked-${{ env.VIDEO_LANGUAGE }}
           path: |
             output/mystery-unlocked.mp4
+            output/thumbnail.jpg
+            output/subtitles.srt
             output/narration.wav
             output/script.json
           if-no-files-found: error
+          retention-days: 7
