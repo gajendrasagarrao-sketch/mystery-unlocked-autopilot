@@ -8,18 +8,28 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 OUTPUT = Path("output")
+
 VIDEO_FILE = OUTPUT / "mystery-unlocked.mp4"
+THUMBNAIL_FILE = OUTPUT / "thumbnail.jpg"
 SCRIPT_FILE = OUTPUT / "script.json"
 
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload"
 ]
 
+
 def upload_video():
+
     print("Preparing YouTube upload...")
 
     if not VIDEO_FILE.exists():
         raise FileNotFoundError("Video file not found")
+
+    if not THUMBNAIL_FILE.exists():
+        raise FileNotFoundError("Thumbnail file not found")
+
+    if not SCRIPT_FILE.exists():
+        raise FileNotFoundError("Script file not found")
 
     with open(SCRIPT_FILE, "r", encoding="utf-8") as file:
         data = json.load(file)
@@ -52,6 +62,8 @@ def upload_video():
         + "Subscribe for more stories, mysteries and discoveries."
     )
 
+    privacy = os.environ.get("YOUTUBE_PRIVACY", "public")
+
     body = {
         "snippet": {
             "title": title,
@@ -60,12 +72,14 @@ def upload_video():
             "categoryId": "24"
         },
         "status": {
-            "privacyStatus": "public",
+            "privacyStatus": privacy,
             "selfDeclaredMadeForKids": bool(
                 data.get("made_for_kids", False)
             )
         }
     }
+
+    print("Uploading video...")
 
     media = MediaFileUpload(
         str(VIDEO_FILE),
@@ -81,13 +95,31 @@ def upload_video():
 
     response = request.execute()
 
-    print("Upload completed successfully!")
+    video_id = response["id"]
+
+    print("Video uploaded successfully!")
     print("Language:", language)
-    print("YouTube video ID:", response["id"])
-    print(
-        "Video link:",
-        "https://www.youtube.com/watch?v=" + response["id"]
+    print("Video ID:", video_id)
+
+    print("Uploading custom thumbnail...")
+
+    thumbnail_media = MediaFileUpload(
+        str(THUMBNAIL_FILE),
+        mimetype="image/jpeg"
     )
+
+    youtube.thumbnails().set(
+        videoId=video_id,
+        media_body=thumbnail_media
+    ).execute()
+
+    print("Custom thumbnail uploaded successfully!")
+
+    print(
+        "YouTube video link:",
+        "https://www.youtube.com/watch?v=" + video_id
+    )
+
 
 if __name__ == "__main__":
     upload_video()
