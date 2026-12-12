@@ -65,7 +65,6 @@ def get_word_limits():
 
 
 def count_words(text):
-
     return len(text.split())
 
 
@@ -120,7 +119,6 @@ def request_json(model, prompt):
 
     response_text = response_text.strip()
 
-    # Remove accidental Markdown fences if returned.
     if response_text.startswith("```"):
 
         response_text = response_text.replace(
@@ -298,7 +296,6 @@ The corrected narration MUST contain between
 Do not include Markdown fences or explanations.
 """
 
-    # Two independent correction attempts.
     for attempt in range(2):
 
         try:
@@ -350,6 +347,147 @@ Do not include Markdown fences or explanations.
 
 
 # ============================================================
+# GENERATE NARRATION-MATCHED VISUAL SCENES
+# ============================================================
+
+def generate_scene_plan(model, narration):
+
+    print("Generating narration-matched visual scene plan...")
+
+    scene_prompt = f"""
+You are an expert cinematic video director
+for the YouTube channel Mystery Unlocked.
+
+Read the complete narration below and create
+a chronological visual scene plan for a long-form video.
+
+NARRATION LANGUAGE:
+{LANGUAGE}
+
+IMPORTANT REQUIREMENTS:
+
+1. Create between 12 and 18 scenes.
+2. Cover the COMPLETE narration from beginning to end.
+3. Keep the scenes in the same chronological order as the narration.
+4. Each scene must represent a meaningful part of the narration.
+5. Do not invent events that are not in the narration.
+6. Avoid repeating the same visual idea unnecessarily.
+7. Choose visually interesting, realistic and cinematic footage.
+8. Visual prompts MUST be written in English,
+   even when the narration is Hindi.
+9. Each visual_prompt should be a concise Pixabay-friendly
+   search description of approximately 4 to 12 words.
+10. Prefer specific subjects, locations, objects and actions.
+11. Do not include text, captions, logos or watermarks
+    in the visual prompts.
+12. Do not use vague prompts such as "beautiful scene"
+    or "dramatic background".
+13. For devotional and mythology content, use respectful imagery.
+14. For children's stories, use colourful, gentle and safe imagery.
+15. For horror, use atmospheric suspense rather than graphic gore.
+
+Each scene must contain:
+
+- narration_excerpt: A short exact excerpt from the narration
+  that identifies the section represented by this scene.
+- visual_prompt: A concise English visual search description
+  suitable for finding relevant stock video footage.
+
+The narration excerpts must follow the narration's order
+and collectively represent its beginning, middle and ending.
+
+Return valid JSON in exactly this format:
+
+{{
+  "scenes": [
+    {{
+      "narration_excerpt": "Short excerpt from the narration",
+      "visual_prompt": "Specific cinematic visual search keywords"
+    }}
+  ]
+}}
+
+Do not return explanations or Markdown fences.
+
+COMPLETE NARRATION:
+
+{narration}
+"""
+
+    last_error = None
+
+    for attempt in range(3):
+
+        try:
+
+            print(
+                f"Scene planning attempt {attempt + 1} of 3..."
+            )
+
+            result = request_json(
+                model,
+                scene_prompt
+            )
+
+            if not isinstance(result, dict):
+                raise ValueError("Scene response must be a JSON object")
+
+            scenes = result.get("scenes")
+
+            if not isinstance(scenes, list):
+                raise ValueError("Scene plan is missing its scenes array")
+
+            if not 12 <= len(scenes) <= 18:
+                raise ValueError(
+                    f"Expected 12-18 scenes, received {len(scenes)}"
+                )
+
+            for index, scene in enumerate(scenes):
+
+                if not isinstance(scene, dict):
+                    raise ValueError(
+                        f"Scene {index + 1} must be an object"
+                    )
+
+                excerpt = scene.get("narration_excerpt")
+                visual = scene.get("visual_prompt")
+
+                if not isinstance(excerpt, str) or not excerpt.strip():
+                    raise ValueError(
+                        f"Scene {index + 1} has no narration excerpt"
+                    )
+
+                if not isinstance(visual, str) or not visual.strip():
+                    raise ValueError(
+                        f"Scene {index + 1} has no visual prompt"
+                    )
+
+                scene["narration_excerpt"] = excerpt.strip()
+                scene["visual_prompt"] = visual.strip()
+
+            print(
+                f"Visual scene plan created: {len(scenes)} scenes."
+            )
+
+            return scenes
+
+        except Exception as error:
+
+            last_error = error
+
+            print(
+                f"Scene planning attempt {attempt + 1} failed: {error}"
+            )
+
+            if attempt < 2:
+                time.sleep(15)
+
+    raise RuntimeError(
+        f"Could not generate a valid visual scene plan: {last_error}"
+    )
+
+
+# ============================================================
 # SAVE SCRIPT
 # ============================================================
 
@@ -358,14 +496,11 @@ def save_script(data):
     data["language"] = LANGUAGE
     data["category"] = TODAY_CATEGORY
 
-    # Children's stories are designated as made for kids.
-    # All other categories are designated as not made for kids.
     data["made_for_kids"] = (
         TODAY_CATEGORY == "Children's bedtime and moral stories"
     )
 
     script_path = OUTPUT / "script.json"
-
     temporary_path = OUTPUT / "script.tmp"
 
     with open(
@@ -381,10 +516,9 @@ def save_script(data):
             ensure_ascii=False
         )
 
-    # Replace the previous script only after a successful save.
     temporary_path.replace(script_path)
 
-    print("Script saved successfully.")
+    print("Script and visual scene plan saved successfully.")
 
 
 # ============================================================
@@ -623,11 +757,21 @@ def generate_script():
                         f"Required: {minimum_words}-{maximum_words}."
                     )
 
+                # Generate visual scenes only after the narration
+                # has passed the word-count validation.
+                data["scenes"] = generate_scene_plan(
+                    model,
+                    data["narration"]
+                )
+
                 save_script(data)
 
                 print(f"Script generated using {model}.")
                 print(
                     f"Final narration length: {final_words} words."
+                )
+                print(
+                    f"Visual scenes: {len(data['scenes'])}"
                 )
                 print("Script generation completed successfully.")
 
