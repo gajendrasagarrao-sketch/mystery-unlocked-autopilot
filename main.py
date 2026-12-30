@@ -19,8 +19,7 @@ TEMP = OUTPUT / "tts_temp"
 LANGUAGE = os.environ.get("VIDEO_LANGUAGE", "English").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-TEXT_MODEL = os.environ.get("GEMINI_TEXT_MODEL", "gemini-3.8-flash")
-
+TEXT_MODEL = os.environ.get("GEMINI_TEXT_MODEL", "gemini-2.5-flash")
 if not GEMINI_API_KEY:
     raise RuntimeError("GEMINI_API_KEY is missing from GitHub Secrets.")
 
