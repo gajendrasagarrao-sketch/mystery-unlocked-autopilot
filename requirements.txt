@@ -7,3 +7,4 @@ google-genai
 Pillow
 python-dotenv
 faster-whisper
+gTTS
