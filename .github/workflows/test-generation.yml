@@ -10,12 +10,10 @@ on:
         type: choice
         options:
           - English
-          - Hindi
         default: English
 
   schedule:
     - cron: "30 4 * * *"
-    - cron: "30 12 * * *"
 
 permissions:
   contents: read
@@ -25,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      VIDEO_LANGUAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.language || (github.event.schedule == '30 12 * * *' && 'Hindi' || 'English') }}
+      VIDEO_LANGUAGE: English
       YOUTUBE_PRIVACY: public
 
     steps:
@@ -71,7 +69,7 @@ jobs:
       - name: Save generated files
         uses: actions/upload-artifact@v4
         with:
-          name: mystery-unlocked-${{ env.VIDEO_LANGUAGE }}
+          name: mystery-unlocked-English
           path: |
             output/mystery-unlocked.mp4
             output/thumbnail.jpg
