@@ -1,13 +1,18 @@
-
-import os
-import json
-import subprocess
-import requests
-import re
 from pathlib import Path
 
+script = r'''import os
+import json
+import random
+import re
+import subprocess
+from pathlib import Path
+from difflib import SequenceMatcher
+
+import requests
+from faster_whisper import WhisperModel
+
 # ============================================================
-# MYSTERY UNLOCKED - VIDEO GENERATOR
+# CONFIGURATION
 # ============================================================
 
 OUTPUT = Path("output")
@@ -23,10 +28,12 @@ THUMBNAIL_TITLE_FILE = OUTPUT / "thumbnail-title.txt"
 MUSIC_FILE = OUTPUT / "generated-ambient-music.wav"
 
 PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY")
+WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "base.en")
 
 WIDTH = 1280
 HEIGHT = 720
 FPS = 25
+MUSIC_VOLUME = 0.16
 
 OUTPUT.mkdir(exist_ok=True)
 CLIPS_DIR.mkdir(parents=True, exist_ok=True)
@@ -34,6 +41,10 @@ CLIPS_DIR.mkdir(parents=True, exist_ok=True)
 if not PIXABAY_API_KEY:
     raise RuntimeError("PIXABAY_API_KEY is missing")
 
+
+# ============================================================
+# COMMAND HELPER
+# ============================================================
 
 def run_command(command):
     result = subprocess.run(
@@ -45,28 +56,29 @@ def run_command(command):
     if result.returncode != 0:
         raise RuntimeError(
             "Command failed:\n"
-            + " ".join(command)
+            + " ".join(map(str, command))
             + "\n"
             + result.stderr[-5000:]
         )
 
 
 # ============================================================
-# LOAD SCRIPT AND AUDIO
+# LOAD SCRIPT AND AUDIO DURATION
 # ============================================================
 
 def load_script():
     if not SCRIPT_FILE.exists():
         raise FileNotFoundError("script.json not found")
 
-    with open(SCRIPT_FILE, encoding="utf-8") as file:
+    with open(SCRIPT_FILE, "r", encoding="utf-8") as file:
         data = json.load(file)
 
     if not isinstance(data, dict):
         raise ValueError("Invalid script.json")
-
-    if not data.get("narration") or not data.get("title"):
-        raise ValueError("Narration or title is missing")
+    if not data.get("narration"):
+        raise ValueError("Narration is missing")
+    if not data.get("title"):
+        raise ValueError("Video title is missing")
 
     return data
 
@@ -86,205 +98,298 @@ def get_audio_duration():
         text=True,
         check=True
     )
-
     duration = float(result.stdout.strip())
-
     if duration <= 0:
         raise ValueError("Invalid narration duration")
 
-    print(f"Narration duration: {duration:.1f} seconds", flush=True)
+    print(f"Audio duration: {duration:.2f} seconds")
     return duration
 
 
 # ============================================================
-# AUTOMATIC ORIGINAL SUSPENSE AMBIENCE
+# SPEECH RECOGNITION: REAL WORD TIMESTAMPS
 # ============================================================
 
-def generate_background_music(duration):
-    print("Generating original suspense ambience...", flush=True)
+def transcribe_with_word_timestamps():
+    if not AUDIO_FILE.exists():
+        raise FileNotFoundError("narration.wav not found")
 
-    fade_out_start = max(0, duration - 5)
+    print(f"Loading Faster-Whisper model: {WHISPER_MODEL_SIZE}")
+    model = WhisperModel(
+        WHISPER_MODEL_SIZE,
+        device="cpu",
+        compute_type="int8"
+    )
 
-    command = [
-        "ffmpeg", "-y",
+    segments, info = model.transcribe(
+        str(AUDIO_FILE),
+        word_timestamps=True,
+        vad_filter=True,
+        beam_size=5
+    )
 
-        "-f", "lavfi",
-        "-i",
-        f"anoisesrc=color=pink:amplitude=0.08:"
-        f"sample_rate=44100:duration={duration}",
+    words = []
+    transcript_parts = []
 
-        "-f", "lavfi",
-        "-i",
-        f"sine=frequency=55:sample_rate=44100:duration={duration}",
+    for segment in segments:
+        if segment.text:
+            transcript_parts.append(segment.text.strip())
 
-        "-f", "lavfi",
-        "-i",
-        f"sine=frequency=82.4:sample_rate=44100:duration={duration}",
+        for word in (segment.words or []):
+            token = (word.word or "").strip()
+            if token:
+                words.append({
+                    "text": token,
+                    "start": max(0.0, float(word.start)),
+                    "end": max(float(word.start), float(word.end))
+                })
 
-        "-f", "lavfi",
-        "-i",
-        f"sine=frequency=110:sample_rate=44100:duration={duration}",
+    if not words:
+        raise RuntimeError(
+            "Whisper returned no word timestamps. "
+            "Check that narration.wav contains valid audio."
+        )
 
-        "-filter_complex",
-        (
-            "[0:a]lowpass=f=500,volume=0.22[a0];"
-            "[1:a]volume=0.12[a1];"
-            "[2:a]volume=0.08[a2];"
-            "[3:a]volume=0.05[a3];"
-            "[a0][a1][a2][a3]"
-            "amix=inputs=4:normalize=0,"
-            "afade=t=in:st=0:d=3,"
-            f"afade=t=out:st={fade_out_start}:d=5"
-            "[music]"
-        ),
+    print(
+        f"Speech recognized: {len(words)} words; "
+        f"detected language: {info.language}"
+    )
+    return words, " ".join(transcript_parts)
 
-        "-map", "[music]",
-        "-t", str(duration),
-        "-ar", "44100",
-        "-ac", "2",
-        str(MUSIC_FILE)
+
+def clean_token(value):
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def find_excerpt_time(excerpt, words, search_from=0):
+    """Find the closest occurrence of a scene excerpt in recognized words."""
+    target = [
+        clean_token(token)
+        for token in excerpt.split()
+        if clean_token(token)
+    ]
+    spoken = [clean_token(item["text"]) for item in words]
+
+    if not target:
+        return None
+
+    # Exact contiguous match first.
+    max_start = max(0, len(spoken) - len(target) + 1)
+    for start in range(max(0, search_from), max_start):
+        if spoken[start:start + len(target)] == target:
+            end_index = start + len(target) - 1
+            return (
+                words[start]["start"],
+                words[end_index]["end"],
+                end_index + 1
+            )
+
+    # Fuzzy window match handles punctuation and small ASR differences.
+    best = None
+    best_score = 0.0
+    target_text = " ".join(target)
+    min_window = max(1, len(target) - 3)
+    max_window = len(target) + 4
+
+    for start in range(max(0, search_from), len(spoken)):
+        for size in range(min_window, max_window + 1):
+            end = start + size
+            if end > len(spoken):
+                break
+            candidate = " ".join(spoken[start:end])
+            score = SequenceMatcher(
+                None, target_text, candidate
+            ).ratio()
+            if score > best_score:
+                best_score = score
+                best = (start, end - 1, end)
+
+    if best and best_score >= 0.72:
+        start, end_index, next_index = best
+        return (
+            words[start]["start"],
+            words[end_index]["end"],
+            next_index
+        )
+
+    return None
+
+
+def align_scenes_to_audio(scenes, words, duration):
+    """Use the narration excerpts to locate scene boundaries in the audio."""
+    aligned = []
+    cursor = 0
+
+    for index, scene in enumerate(scenes):
+        match = find_excerpt_time(
+            scene["narration_excerpt"],
+            words,
+            search_from=cursor
+        )
+
+        if match:
+            start, end, next_cursor = match
+            cursor = max(cursor, next_cursor)
+            aligned.append({
+                **scene,
+                "start": start,
+                "end": end,
+                "matched": True
+            })
+        else:
+            print(
+                f"WARNING: Could not locate excerpt for scene {index + 1}; "
+                "will estimate its timing."
+            )
+            aligned.append({
+                **scene,
+                "start": None,
+                "end": None,
+                "matched": False
+            })
+
+    # Fill unmatched scene times between matched anchors using narration
+    # excerpt word counts. This is only a fallback for imperfect ASR matches.
+    known = [
+        i for i, scene in enumerate(aligned)
+        if scene["start"] is not None
     ]
 
-    run_command(command)
+    if not known:
+        total_weight = sum(
+            max(1, len(s["narration_excerpt"].split()))
+            for s in aligned
+        )
+        t = 0.0
+        for scene in aligned:
+            weight = max(1, len(scene["narration_excerpt"].split()))
+            span = duration * weight / total_weight
+            scene["start"] = t
+            scene["end"] = min(duration, t + span)
+            t += span
+    else:
+        # Before first anchor.
+        first = known[0]
+        if first > 0:
+            boundary = aligned[first]["start"]
+            weights = [
+                max(1, len(aligned[i]["narration_excerpt"].split()))
+                for i in range(first)
+            ]
+            total = sum(weights)
+            t = 0.0
+            for i, weight in enumerate(weights):
+                span = boundary * weight / total
+                aligned[i]["start"] = t
+                aligned[i]["end"] = t + span
+                t += span
 
-    print("Original suspense ambience created.", flush=True)
+        # Between anchors.
+        for left, right in zip(known, known[1:]):
+            gap_start = aligned[left]["end"]
+            gap_end = aligned[right]["start"]
+            missing = list(range(left + 1, right))
+            if not missing:
+                continue
+            weights = [
+                max(1, len(aligned[i]["narration_excerpt"].split()))
+                for i in missing
+            ]
+            total = sum(weights)
+            t = gap_start
+            for i, weight in zip(missing, weights):
+                span = max(0.1, (gap_end - gap_start) * weight / total)
+                aligned[i]["start"] = t
+                aligned[i]["end"] = t + span
+                t += span
+
+        # After last anchor.
+        last = known[-1]
+        if last < len(aligned) - 1:
+            missing = list(range(last + 1, len(aligned)))
+            start_time = aligned[last]["end"]
+            remaining = max(0.1, duration - start_time)
+            weights = [
+                max(1, len(aligned[i]["narration_excerpt"].split()))
+                for i in missing
+            ]
+            total = sum(weights)
+            t = start_time
+            for i, weight in zip(missing, weights):
+                span = remaining * weight / total
+                aligned[i]["start"] = t
+                aligned[i]["end"] = t + span
+                t += span
+
+    # Enforce monotonic, positive, non-overlapping scene intervals.
+    previous_end = 0.0
+    for i, scene in enumerate(aligned):
+        start = max(previous_end, float(scene["start"] or 0.0))
+        end = float(scene["end"] or start + 1.0)
+        if i == len(aligned) - 1:
+            end = duration
+        end = min(duration, max(start + 0.5, end))
+        scene["start"] = min(start, max(0.0, duration - 0.5))
+        scene["end"] = end
+        previous_end = end
+
+    print("Scene timing aligned to recognized narration.")
+    return aligned
 
 
 # ============================================================
-# CATEGORY FALLBACKS
-# No generic ocean or random nature fallback.
+# PIXABAY FOOTAGE
 # ============================================================
 
 def get_fallback_terms(category):
     category = str(category).lower()
 
     if "science" in category:
-        return [
-            "space galaxy planets",
-            "scientific laboratory",
-            "astronomy telescope universe"
-        ]
-
+        return ["scientific laboratory experiment", "astronomy telescope observatory"]
     if "children" in category:
-        return [
-            "storybook illustration",
-            "magical castle fantasy",
-            "cute animals"
-        ]
-
+        return ["storybook illustration animation", "cute woodland animals"]
     if "devotional" in category or "mythology" in category:
-        return [
-            "ancient Indian temple",
-            "Indian historical architecture",
-            "Indian mythology sculpture"
-        ]
-
+        return ["Indian temple architecture", "ancient Indian sculpture"]
     if "horror" in category:
-        return [
-            "abandoned haunted house",
-            "dark foggy forest",
-            "old abandoned building"
-        ]
-
+        return ["abandoned house dark hallway", "foggy forest at night"]
     if "fiction" in category or "fantasy" in category:
-        return [
-            "fantasy castle",
-            "magical fantasy world",
-            "medieval fantasy village"
-        ]
-
-    return [
-        "ancient historical ruins",
-        "ancient historical architecture",
-        "archaeological excavation"
-    ]
-
-
-# ============================================================
-# PIXABAY SEARCH WITH TAG RELEVANCE
-# ============================================================
-
-STOP_WORDS = {
-    "the", "and", "for", "with", "from", "that",
-    "this", "into", "about", "scene", "cinematic",
-    "video", "footage", "show", "shows", "showing",
-    "dramatic", "beautiful", "wide", "shot"
-}
+        return ["fantasy castle cinematic", "enchanted forest fantasy"]
+    return ["ancient historical ruins", "archival historical documents"]
 
 
 def search_pixabay_video(search_term):
-    print(f"Searching for relevant footage: {search_term}", flush=True)
-
+    print(f"Searching Pixabay: {search_term}")
     url = "https://pixabay.com/api/videos/"
-
     params = {
         "key": PIXABAY_API_KEY,
         "q": search_term,
-        "per_page": 30,
+        "per_page": 20,
         "safesearch": "true"
     }
 
     try:
         response = requests.get(url, params=params, timeout=45)
         response.raise_for_status()
-
         results = response.json().get("hits", [])
-
-        query_words = {
-            word.lower()
-            for word in re.findall(r"[a-zA-Z]{3,}", search_term)
-            if word.lower() not in STOP_WORDS
-        }
-
-        ranked = []
+        random.shuffle(results)
 
         for item in results:
-            tags = set(
-                word.lower()
-                for word in re.findall(
-                    r"[a-zA-Z]{3,}",
-                    item.get("tags", "")
-                )
-            )
-
-            score = len(query_words.intersection(tags))
-
-            if score < 1:
-                continue
-
             videos = item.get("videos", {})
-
             for quality in ("medium", "small", "large"):
                 video = videos.get(quality)
-
                 if video and video.get("url"):
-                    ranked.append((score, video["url"]))
-                    break
-
-        if not ranked:
-            print("No sufficiently relevant footage found.", flush=True)
-            return None
-
-        ranked.sort(key=lambda item: item[0], reverse=True)
-
-        print(f"Best relevance score: {ranked[0][0]}", flush=True)
-        return ranked[0][1]
-
+                    return video["url"]
     except Exception as error:
-        print(f"Pixabay search failed: {error}", flush=True)
-        return None
+        print(f"Pixabay search failed: {error}")
 
+    print("No footage found for this search.")
+    return None
 
-# ============================================================
-# DOWNLOAD CLIPS
-# ============================================================
 
 def download_video(video_url, destination):
     try:
         response = requests.get(
-            video_url,
-            stream=True,
-            timeout=90
+            video_url, stream=True, timeout=90
         )
         response.raise_for_status()
 
@@ -294,119 +399,91 @@ def download_video(video_url, destination):
                     file.write(chunk)
 
         if destination.exists() and destination.stat().st_size > 10000:
-            print(f"Downloaded {destination.name}", flush=True)
+            print(f"Downloaded: {destination.name}")
             return True
 
+        destination.unlink(missing_ok=True)
     except Exception as error:
-        print(f"Download failed: {error}", flush=True)
+        print(f"Download failed: {error}")
+        destination.unlink(missing_ok=True)
 
-    destination.unlink(missing_ok=True)
     return False
 
 
-# ============================================================
-# SCENE PLAN
-# ============================================================
-
 def get_scenes(data):
     scenes = data.get("scenes", [])
-
     if not isinstance(scenes, list) or not scenes:
-        print("No AI scene plan found. Using category-specific footage.", flush=True)
+        raise ValueError(
+            "No AI scene plan found. Refusing to use unrelated generic footage."
+        )
 
-        terms = get_fallback_terms(data.get("category", ""))
-
-        scenes = [
-            {
-                "narration_excerpt": data["narration"],
-                "visual_prompt": term
-            }
-            for term in terms
-        ]
-
-    valid_scenes = []
-
+    valid = []
     for scene in scenes:
         if not isinstance(scene, dict):
             continue
+        excerpt = scene.get("narration_excerpt")
+        visual = scene.get("visual_prompt")
+        if (
+            isinstance(excerpt, str) and excerpt.strip()
+            and isinstance(visual, str) and visual.strip()
+        ):
+            valid.append({
+                "narration_excerpt": excerpt.strip(),
+                "visual_prompt": visual.strip()
+            })
 
-        excerpt = scene.get("narration_excerpt", "")
-        visual = scene.get("visual_prompt", "")
-
-        if isinstance(excerpt, str) and isinstance(visual, str):
-            if visual.strip():
-                valid_scenes.append({
-                    "narration_excerpt": excerpt.strip(),
-                    "visual_prompt": visual.strip()
-                })
-
-    if not valid_scenes:
+    if not valid:
         raise ValueError("No valid visual scenes available")
 
-    print(f"Visual scenes: {len(valid_scenes)}", flush=True)
-    return valid_scenes
+    print(f"Visual scenes available: {len(valid)}")
+    return valid
 
 
-def calculate_scene_durations(scenes, total_duration):
-    weights = [
-        max(len(scene["narration_excerpt"].split()), 1)
-        for scene in scenes
-    ]
-
-    total_weight = sum(weights)
-
-    durations = [
-        total_duration * weight / total_weight
-        for weight in weights
-    ]
-
-    durations[-1] += total_duration - sum(durations)
-
-    return durations
-
-
-def download_scene_clips(data):
-    scenes = get_scenes(data)
-    duration = get_audio_duration()
-    durations = calculate_scene_durations(scenes, duration)
-
-    fallback_terms = get_fallback_terms(data.get("category", ""))
+def download_scene_clips(aligned_scenes, category):
+    fallback_terms = get_fallback_terms(category)
     downloaded = []
 
-    for index, scene in enumerate(scenes):
+    for index, scene in enumerate(aligned_scenes):
+        duration = scene["end"] - scene["start"]
+        if duration < 0.5:
+            continue
+
         print(
-            f"\nPreparing scene {index + 1}/{len(scenes)}",
-            flush=True
+            f"\nPreparing scene {index + 1}/{len(aligned_scenes)} "
+            f"({duration:.1f}s)"
         )
 
         video_url = search_pixabay_video(scene["visual_prompt"])
 
         if not video_url:
+            # Use category fallback only as a last resort; never generic nature.
             fallback = fallback_terms[index % len(fallback_terms)]
-            print(f"Trying category fallback: {fallback}", flush=True)
+            print(f"Trying category fallback: {fallback}")
             video_url = search_pixabay_video(fallback)
 
         if not video_url:
             raise RuntimeError(
-                f"No relevant footage found for scene {index + 1}. "
-                "Stopping rather than using unrelated footage."
+                f"No relevant footage found for scene {index + 1}: "
+                f"{scene['visual_prompt']}"
             )
 
         destination = CLIPS_DIR / f"scene_{index:03d}.mp4"
-
         if not download_video(video_url, destination):
             raise RuntimeError(f"Could not download scene {index + 1}")
 
         downloaded.append({
             "path": destination,
-            "duration": durations[index]
+            "duration": duration
         })
+
+    if not downloaded:
+        raise RuntimeError("No scene clips were downloaded")
 
     return downloaded
 
 
 # ============================================================
-# NORMALIZE SCENES
+# VIDEO PROCESSING
 # ============================================================
 
 def normalize_scenes(downloaded):
@@ -415,21 +492,14 @@ def normalize_scenes(downloaded):
     for index, item in enumerate(downloaded):
         source = item["path"]
         duration = item["duration"]
-
         destination = CLIPS_DIR / f"normalized_{index:03d}.mp4"
 
-        print(
-            f"Processing scene {index + 1}: {duration:.1f} seconds",
-            flush=True
-        )
-
+        print(f"Processing visual scene {index + 1}...")
         video_filter = (
-            f"scale={WIDTH}:{HEIGHT}:"
-            "force_original_aspect_ratio=increase,"
-            f"crop={WIDTH}:{HEIGHT},"
-            f"fps={FPS},setsar=1,"
-            "zoompan=z='min(zoom+0.0005,1.08)':"
-            f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS}"
+            f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+            f"crop={WIDTH}:{HEIGHT},fps={FPS},setsar=1,"
+            "zoompan=z='min(zoom+0.0005,1.08)':d=1:"
+            f"s={WIDTH}x{HEIGHT}:fps={FPS}"
         )
 
         run_command([
@@ -443,21 +513,16 @@ def normalize_scenes(downloaded):
             "-preset", "veryfast",
             "-pix_fmt", "yuv420p",
             "-r", str(FPS),
+            "-movflags", "+faststart",
             str(destination)
         ])
-
         normalized.append(destination)
 
     return normalized
 
 
-# ============================================================
-# CONCATENATE SCENES
-# ============================================================
-
 def concatenate_scenes(normalized):
     list_file = CLIPS_DIR / "scene_list.txt"
-
     with open(list_file, "w", encoding="utf-8") as file:
         for clip in normalized:
             path = str(clip.resolve()).replace("\\", "/")
@@ -465,11 +530,9 @@ def concatenate_scenes(normalized):
             file.write(f"file '{path}'\n")
 
     silent_video = OUTPUT / "silent-video.mp4"
-
     run_command([
         "ffmpeg", "-y",
-        "-f", "concat",
-        "-safe", "0",
+        "-f", "concat", "-safe", "0",
         "-i", str(list_file),
         "-c:v", "libx264",
         "-preset", "veryfast",
@@ -478,27 +541,22 @@ def concatenate_scenes(normalized):
         "-an",
         str(silent_video)
     ])
-
-    print("Scene footage assembled.", flush=True)
+    print("Scene footage assembled.")
     return silent_video
 
 
 # ============================================================
-# SUBTITLES
+# WORD-TIMED SUBTITLES
 # ============================================================
 
 def format_timestamp(seconds):
-    milliseconds = int(round(seconds * 1000))
-
+    milliseconds = int(round(max(0.0, seconds) * 1000))
     hours = milliseconds // 3600000
     milliseconds %= 3600000
-
     minutes = milliseconds // 60000
     milliseconds %= 60000
-
     secs = milliseconds // 1000
     milliseconds %= 1000
-
     return (
         f"{hours:02}:"
         f"{minutes:02}:"
@@ -507,63 +565,93 @@ def format_timestamp(seconds):
     )
 
 
-def create_subtitles(narration, duration):
-    print("Creating subtitles...", flush=True)
+def create_subtitles_from_words(words, duration):
+    print("Creating word-timestamped subtitles...")
+    subtitle_lines = []
+    chunks = []
+    current = []
 
-    words = narration.split()
+    for item in words:
+        current.append(item)
+        # Short readable subtitle phrases, with natural punctuation breaks.
+        punctuation = item["text"].endswith((".", "?", "!", ",", ";", ":"))
+        if len(current) >= 7 or (len(current) >= 3 and punctuation):
+            chunks.append(current)
+            current = []
 
-    if not words:
-        raise ValueError("Narration contains no words")
+    if current:
+        chunks.append(current)
 
-    chunk_size = 7
-    chunks = [
-        words[index:index + chunk_size]
-        for index in range(0, len(words), chunk_size)
-    ]
+    for index, chunk in enumerate(chunks, start=1):
+        start = max(0.0, chunk[0]["start"])
+        end = min(duration, chunk[-1]["end"])
+        if end <= start:
+            end = min(duration, start + 0.25)
 
-    total_words = len(words)
-    current_time = 0.0
-    lines = []
-
-    for index, chunk in enumerate(chunks):
-        chunk_duration = duration * len(chunk) / total_words
-
-        start = current_time
-        end = min(current_time + chunk_duration, duration)
-
-        lines.extend([
-            str(index + 1),
+        text = " ".join(item["text"] for item in chunk).strip()
+        subtitle_lines.extend([
+            str(index),
             f"{format_timestamp(start)} --> {format_timestamp(end)}",
-            " ".join(chunk),
+            text,
             ""
         ])
 
-        current_time = end
-
     with open(SUBTITLE_FILE, "w", encoding="utf-8") as file:
-        file.write("\n".join(lines))
+        file.write("\n".join(subtitle_lines))
 
-    print("Subtitles created.", flush=True)
+    print(f"Created {len(chunks)} synchronized subtitle cues.")
     return SUBTITLE_FILE
 
 
 # ============================================================
-# FINAL VIDEO WITH GENERATED MUSIC
+# BACKGROUND MUSIC
+# ============================================================
+
+def generate_background_music(duration):
+    print("Generating original ambient suspense music...")
+    MUSIC_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    # Original generated ambience; no external music file or paid service.
+    filter_complex = (
+        "[0:a]volume=0.10,lowpass=f=700[n];"
+        "[1:a]volume=0.13,lowpass=f=180[s];"
+        "[n][s]amix=inputs=2:duration=longest,"
+        "afade=t=in:st=0:d=3,"
+        f"afade=t=out:st={max(0, duration - 5):.2f}:d=5,"
+        "volume=1.0[out]"
+    )
+
+    run_command([
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i",
+        f"anoisesrc=color=pink:sample_rate=44100:duration={duration:.3f}",
+        "-f", "lavfi", "-i",
+        f"sine=frequency=55:sample_rate=44100:duration={duration:.3f}",
+        "-filter_complex", filter_complex,
+        "-map", "[out]",
+        "-c:a", "pcm_s16le",
+        str(MUSIC_FILE)
+    ])
+
+    return MUSIC_FILE
+
+
+# ============================================================
+# FINAL VIDEO
 # ============================================================
 
 def escape_filter_path(path):
-    path = str(Path(path).resolve())
-    path = path.replace("\\", "/")
-    path = path.replace(":", r"\:")
-    path = path.replace("'", r"\'")
-    return path
+    value = str(Path(path).resolve()).replace("\\", "/")
+    value = value.replace(":", r"\:")
+    value = value.replace("'", r"\'")
+    return value
 
 
 def create_video(silent_video, duration):
-    print("Creating final video with background ambience...", flush=True)
+    print("Creating final documentary video...")
+    generate_background_music(duration)
 
     subtitle_path = escape_filter_path(SUBTITLE_FILE)
-
     subtitle_filter = (
         f"subtitles='{subtitle_path}':"
         "force_style="
@@ -578,8 +666,6 @@ def create_video(silent_video, duration):
         "MarginV=35'"
     )
 
-    generate_background_music(duration)
-
     command = [
         "ffmpeg", "-y",
         "-i", str(silent_video),
@@ -588,13 +674,11 @@ def create_video(silent_video, duration):
         "-t", f"{duration:.3f}",
         "-vf", subtitle_filter,
         "-filter_complex",
-        (
-            "[1:a]volume=1.0[narration];"
-            "[2:a]volume=0.14[music];"
-            "[narration][music]"
-            "amix=inputs=2:duration=first:"
-            "dropout_transition=3:normalize=0[audio]"
-        ),
+        f"[1:a]volume=1.0[narration];"
+        f"[2:a]volume={MUSIC_VOLUME}[music];"
+        "[narration][music]amix=inputs=2:duration=first:"
+        "dropout_transition=2:normalize=0,"
+        "alimiter=limit=0.95[audio]",
         "-map", "0:v",
         "-map", "[audio]",
         "-c:v", "libx264",
@@ -609,7 +693,7 @@ def create_video(silent_video, duration):
     ]
 
     run_command(command)
-    print("Final video created successfully.", flush=True)
+    print("Final video created successfully.")
 
 
 # ============================================================
@@ -619,26 +703,25 @@ def create_video(silent_video, duration):
 def wrap_thumbnail_title(title, max_characters=30):
     words = str(title).split()
     lines = []
-    current_line = ""
+    current = ""
 
     for word in words:
-        if not current_line:
-            current_line = word
-        elif len(current_line) + len(word) + 1 <= max_characters:
-            current_line += " " + word
+        if not current:
+            current = word
+        elif len(current) + len(word) + 1 <= max_characters:
+            current += " " + word
         else:
-            lines.append(current_line)
-            current_line = word
+            lines.append(current)
+            current = word
 
-    if current_line:
-        lines.append(current_line)
+    if current:
+        lines.append(current)
 
     return "\n".join(lines[:4])
 
 
 def create_thumbnail(title):
-    print("Creating thumbnail...", flush=True)
-
+    print("Creating custom thumbnail...")
     temporary_frame = OUTPUT / "thumbnail-frame.jpg"
 
     run_command([
@@ -650,34 +733,25 @@ def create_thumbnail(title):
         str(temporary_frame)
     ])
 
-    wrapped_title = wrap_thumbnail_title(title)
-
     with open(THUMBNAIL_TITLE_FILE, "w", encoding="utf-8") as file:
-        file.write(wrapped_title)
+        file.write(wrap_thumbnail_title(title))
 
     title_path = escape_filter_path(THUMBNAIL_TITLE_FILE)
-
     font_candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf"
     ]
-
     font = next(
         (candidate for candidate in font_candidates if Path(candidate).exists()),
         None
     )
 
     draw_options = (
-        "drawbox=x=0:y=430:w=1280:h=290:"
-        "color=black@0.72:t=fill,"
+        "drawbox=x=0:y=430:w=1280:h=290:color=black@0.72:t=fill,"
         f"drawtext=textfile='{title_path}':"
-        "fontcolor=white:"
-        "fontsize=46:"
-        "line_spacing=12:"
-        "x=(w-text_w)/2:"
-        "y=465"
+        "fontcolor=white:fontsize=46:line_spacing=12:"
+        "x=(w-text_w)/2:y=465"
     )
-
     if font:
         draw_options += f":fontfile='{escape_filter_path(font)}'"
 
@@ -691,7 +765,7 @@ def create_thumbnail(title):
     ])
 
     temporary_frame.unlink(missing_ok=True)
-    print("Thumbnail created successfully.", flush=True)
+    print("Thumbnail created successfully.")
 
 
 # ============================================================
@@ -701,17 +775,23 @@ def create_thumbnail(title):
 def main():
     print("\n======================================")
     print("MYSTERY UNLOCKED VIDEO GENERATION")
-    print("======================================\n", flush=True)
+    print("======================================")
 
     data = load_script()
+    duration = get_audio_duration()
 
-    downloaded = download_scene_clips(data)
+    scenes = get_scenes(data)
+    words, recognized_text = transcribe_with_word_timestamps()
+    aligned_scenes = align_scenes_to_audio(scenes, words, duration)
+
+    downloaded = download_scene_clips(
+        aligned_scenes,
+        data.get("category", "")
+    )
     normalized = normalize_scenes(downloaded)
     silent_video = concatenate_scenes(normalized)
 
-    duration = get_audio_duration()
-
-    create_subtitles(data["narration"], duration)
+    create_subtitles_from_words(words, duration)
     create_video(silent_video, duration)
     create_thumbnail(data["title"])
 
@@ -725,3 +805,9 @@ def main():
 
 if __name__ == "__main__":
     main()
+'''
+
+path = Path("/mnt/data/video.py")
+path.write_text(script, encoding="utf-8")
+print(f"Created complete replacement script: {path}")
+print(f"Lines: {len(script.splitlines())}")
