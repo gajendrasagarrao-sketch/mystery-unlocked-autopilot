@@ -50,7 +50,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          python main.py
+          python -u main.py
 
       - name: Create video and thumbnail
         env:
