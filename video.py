@@ -1,6 +1,4 @@
-from pathlib import Path
-
-script = r'''import os
+import os
 import json
 import random
 import re
@@ -805,15 +803,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-'''
-
-output_path = Path("/mnt/data/video.py")
-output_path.write_text(script, encoding="utf-8")
-
-import py_compile
-py_compile.compile(str(output_path), doraise=True)
-
-print(f"Created and syntax-checked: {output_path.name}")
-print(f"Lines: {len(script.splitlines())}")
-print(f"First line: {script.splitlines()[0]}")
-print(f"Last lines: {script.splitlines()[-2:]}")
