@@ -732,18 +732,23 @@ def create_thumbnail_hook(title, max_words=4):
     return "\n".join(lines[:3]).upper()
 
 
-def create_thumbnail(title):
+def create_thumbnail(title, clean_video=None):
     print("Creating cinematic Mystery Unlocked thumbnail...")
     temporary_frame = OUTPUT / "thumbnail-frame.jpg"
 
-    if not VIDEO_FILE.exists():
+    # Use the video BEFORE subtitles are burned in. This prevents subtitle
+    # words from appearing behind the thumbnail headline.
+    source_video = Path(clean_video) if clean_video else VIDEO_FILE
+    if not source_video.exists():
+        source_video = VIDEO_FILE
+    if not source_video.exists():
         raise FileNotFoundError("Video file not found for thumbnail.")
 
-    # Extract a frame from the actual documentary.
+    # Extract a clean frame from the documentary footage.
     run_command([
         "ffmpeg", "-y",
         "-ss", "5",
-        "-i", str(VIDEO_FILE),
+        "-i", str(source_video),
         "-frames:v", "1",
         "-vf",
         "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
@@ -755,8 +760,10 @@ def create_thumbnail(title):
         raise RuntimeError("Could not extract thumbnail frame.")
 
     headline = create_thumbnail_hook(title)
+    # Keep only common ASCII characters supported by the thumbnail font.
+    headline = re.sub(r"[^A-Z0-9 \n!?'&-]", "", headline.upper())
 
-    with open(THUMBNAIL_TITLE_FILE, "w", encoding="utf-8") as file:
+    with open(THUMBNAIL_TITLE_FILE, "w", encoding="ascii") as file:
         file.write(headline)
 
     title_path = escape_filter_path(THUMBNAIL_TITLE_FILE)
@@ -833,7 +840,7 @@ def main():
 
     create_subtitles_from_words(words, duration)
     create_video(silent_video, duration)
-    create_thumbnail(data["title"])
+    create_thumbnail(data["title"], silent_video)
 
     print("\n======================================")
     print("VIDEO GENERATION COMPLETED")
