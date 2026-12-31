@@ -1,5 +1,6 @@
 
 import os
+import re
 import json
 from pathlib import Path
 
@@ -7,6 +8,11 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
 OUTPUT = Path("output")
 
@@ -19,18 +25,133 @@ SCOPES = [
 ]
 
 
+# ============================================================
+# GENERATE YOUTUBE DESCRIPTION
+# ============================================================
+
+def create_description(data, language):
+
+    existing_description = str(
+        data.get("description", "")
+    ).strip()
+
+    if existing_description:
+        description = existing_description
+
+    else:
+        narration = str(
+            data.get("narration", "")
+        ).strip()
+
+        # Use the opening narration as the video description.
+        summary = re.sub(r"\s+", " ", narration)
+
+        if len(summary) > 900:
+            summary = summary[:900].rsplit(" ", 1)[0] + "..."
+
+        category = str(
+            data.get("category", "Documentary")
+        ).strip()
+
+        description = (
+            f"{data.get('title', 'Mystery Unlocked')}\n\n"
+            f"{summary}\n\n"
+            f"Category: {category}"
+        )
+
+    description += (
+        "\n\nMystery Unlocked | "
+        + language.upper()
+        + "\n\nSubscribe for more stories, mysteries "
+        "and discoveries.\n\n"
+        "#MysteryUnlocked #Documentary #History"
+    )
+
+    return description[:5000]
+
+
+# ============================================================
+# YOUTUBE UPLOAD
+# ============================================================
+
 def upload_video():
 
-    print("Preparing YouTube upload...")
+    print("Preparing YouTube upload...", flush=True)
 
+    # Check required files.
     if not VIDEO_FILE.exists():
-        raise FileNotFoundError("Video file not found")
+        raise FileNotFoundError(
+            "Video file not found: " + str(VIDEO_FILE)
+        )
 
     if not SCRIPT_FILE.exists():
-        raise FileNotFoundError("Script file not found")
+        raise FileNotFoundError(
+            "Script file not found: " + str(SCRIPT_FILE)
+        )
 
+    # Load generated documentary data.
     with open(SCRIPT_FILE, "r", encoding="utf-8") as file:
         data = json.load(file)
+
+    title = str(data.get("title", "")).strip()
+
+    if not title:
+        raise RuntimeError(
+            "The documentary title is missing from script.json."
+        )
+
+    title = title[:100]
+
+    language = os.environ.get(
+        "VIDEO_LANGUAGE",
+        data.get("language", "English")
+    ).strip().lower()
+
+    description = create_description(data, language)
+
+    tags = data.get("tags", [])
+
+    if not isinstance(tags, list):
+        tags = []
+
+    if not tags:
+        tags = [
+            "Mystery Unlocked",
+            "Historical Mystery",
+            "Documentary",
+            "Unsolved Mysteries",
+            "History",
+            "Ancient Discoveries"
+        ]
+
+    tags = [
+        str(tag).strip()
+        for tag in tags
+        if str(tag).strip()
+    ]
+
+    privacy = os.environ.get(
+        "YOUTUBE_PRIVACY",
+        "public"
+    ).strip().lower()
+
+    if privacy not in ("public", "private", "unlisted"):
+        raise ValueError(
+            "Invalid YOUTUBE_PRIVACY setting: " + privacy
+        )
+
+    # Check YouTube credentials.
+    required_secrets = [
+        "YT_REFRESH_TOKEN",
+        "YT_CLIENT_ID",
+        "YT_CLIENT_SECRET"
+    ]
+
+    for secret in required_secrets:
+        if not os.environ.get(secret):
+            raise RuntimeError(
+                secret + " is missing from GitHub Secrets."
+            )
 
     credentials = Credentials(
         token=None,
@@ -47,26 +168,12 @@ def upload_video():
         credentials=credentials
     )
 
-    language = data.get("language", "english").lower()
-
-    title = data["title"][:100]
-
-    description = (
-        data["description"]
-        + "\n\n"
-        + "Mystery Unlocked | "
-        + language.upper()
-        + "\n"
-        + "Subscribe for more stories, mysteries and discoveries."
-    )
-
-    privacy = os.environ.get("YOUTUBE_PRIVACY", "public")
-
+    # Prepare upload information.
     body = {
         "snippet": {
             "title": title,
             "description": description,
-            "tags": data.get("tags", []),
+            "tags": tags,
             "categoryId": "24"
         },
         "status": {
@@ -77,7 +184,10 @@ def upload_video():
         }
     }
 
-    print("Uploading video...")
+    print("Documentary title:", title)
+    print("Language:", language)
+    print("Privacy:", privacy)
+    print("Preparing video file...", flush=True)
 
     media = MediaFileUpload(
         str(VIDEO_FILE),
@@ -91,15 +201,23 @@ def upload_video():
         media_body=media
     )
 
+    print("Uploading video to YouTube...", flush=True)
+
     response = request.execute()
 
     video_id = response["id"]
 
-    print("Video uploaded successfully!")
-    print("Language:", language)
+    print("----------------------------------------")
+    print("VIDEO UPLOADED SUCCESSFULLY!")
     print("Video ID:", video_id)
+    print(
+        "Video link:",
+        "https://www.youtube.com/watch?v=" + video_id
+    )
+    print("----------------------------------------")
 
-    print("Uploading custom thumbnail...")
+    # Upload custom thumbnail.
+    print("Uploading custom thumbnail...", flush=True)
 
     if THUMBNAIL_FILE.exists():
 
@@ -119,17 +237,18 @@ def upload_video():
         except HttpError as error:
             print("WARNING: Thumbnail upload failed.")
             print("The video was uploaded successfully.")
-            print("You can upload the thumbnail manually later.")
             print("YouTube error:", error)
 
     else:
         print("WARNING: Thumbnail file not found.")
-        print("Video upload was successful.")
+        print("The video was uploaded successfully.")
 
+    print("----------------------------------------")
+    print("MYSTERY UNLOCKED UPLOAD COMPLETED")
     print(
-        "YouTube video link:",
         "https://www.youtube.com/watch?v=" + video_id
     )
+    print("----------------------------------------")
 
 
 if __name__ == "__main__":
