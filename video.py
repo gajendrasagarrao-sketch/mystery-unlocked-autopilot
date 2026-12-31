@@ -695,63 +695,100 @@ def create_video(silent_video, duration):
 
 
 # ============================================================
-# THUMBNAIL
+# CINEMATIC MYSTERY UNLOCKED THUMBNAIL
 # ============================================================
 
-def wrap_thumbnail_title(title, max_characters=30):
-    words = str(title).split()
+def create_thumbnail_hook(title, max_words=4):
+    """Create a short, readable thumbnail headline."""
+
+    stopwords = {
+        "the", "of", "a", "an", "and", "in",
+        "to", "for", "is", "was", "are", "were",
+        "its", "on", "with", "how", "why"
+    }
+
+    words = re.findall(r"[A-Za-z0-9]+", str(title))
+    meaningful = [word for word in words if word.lower() not in stopwords]
+
+    if not meaningful:
+        meaningful = words
+
+    selected = meaningful[:max_words]
     lines = []
     current = ""
 
-    for word in words:
-        if not current:
-            current = word
-        elif len(current) + len(word) + 1 <= max_characters:
-            current += " " + word
+    for word in selected:
+        candidate = (current + " " + word).strip()
+        if len(candidate) <= 17:
+            current = candidate
         else:
-            lines.append(current)
+            if current:
+                lines.append(current)
             current = word
 
     if current:
         lines.append(current)
 
-    return "\n".join(lines[:4])
+    return "\n".join(lines[:3]).upper()
 
 
 def create_thumbnail(title):
-    print("Creating custom thumbnail...")
+    print("Creating cinematic Mystery Unlocked thumbnail...")
     temporary_frame = OUTPUT / "thumbnail-frame.jpg"
 
+    if not VIDEO_FILE.exists():
+        raise FileNotFoundError("Video file not found for thumbnail.")
+
+    # Extract a frame from the actual documentary.
     run_command([
         "ffmpeg", "-y",
         "-ss", "5",
         "-i", str(VIDEO_FILE),
         "-frames:v", "1",
+        "-vf",
+        "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
         "-q:v", "2",
         str(temporary_frame)
     ])
 
+    if not temporary_frame.exists():
+        raise RuntimeError("Could not extract thumbnail frame.")
+
+    headline = create_thumbnail_hook(title)
+
     with open(THUMBNAIL_TITLE_FILE, "w", encoding="utf-8") as file:
-        file.write(wrap_thumbnail_title(title))
+        file.write(headline)
 
     title_path = escape_filter_path(THUMBNAIL_TITLE_FILE)
+
     font_candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf"
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"
     ]
     font = next(
         (candidate for candidate in font_candidates if Path(candidate).exists()),
         None
     )
 
-    draw_options = (
-        "drawbox=x=0:y=430:w=1280:h=290:color=black@0.72:t=fill,"
-        f"drawtext=textfile='{title_path}':"
-        "fontcolor=white:fontsize=46:line_spacing=12:"
-        "x=(w-text_w)/2:y=465"
-    )
+    font_option = ""
     if font:
-        draw_options += f":fontfile='{escape_filter_path(font)}'"
+        font_option = f"fontfile='{escape_filter_path(font)}':"
+
+    # Cinematic colour treatment, dark title panel, yellow accent,
+    # and bold headline that remains readable on mobile screens.
+    draw_options = (
+        "eq=contrast=1.12:saturation=1.18:brightness=-0.02,"
+        "drawbox=x=0:y=365:w=1280:h=355:color=0x07111F@0.88:t=fill,"
+        "drawbox=x=0:y=365:w=16:h=355:color=0xFFD447@1:t=fill,"
+        f"drawtext={font_option}text='MYSTERY UNLOCKED':"
+        "fontcolor=0xFFD447:fontsize=27:x=70:y=405:"
+        "borderw=1:bordercolor=black,"
+        f"drawtext={font_option}textfile='{title_path}':"
+        "fontcolor=white:fontsize=68:line_spacing=8:"
+        "x=70:y=455:borderw=3:bordercolor=black:"
+        "shadowcolor=black@0.8:shadowx=3:shadowy=3"
+    )
 
     run_command([
         "ffmpeg", "-y",
@@ -762,8 +799,13 @@ def create_thumbnail(title):
         str(THUMBNAIL_FILE)
     ])
 
+    if not THUMBNAIL_FILE.exists() or THUMBNAIL_FILE.stat().st_size < 10000:
+        raise RuntimeError("Thumbnail creation failed.")
+
     temporary_frame.unlink(missing_ok=True)
-    print("Thumbnail created successfully.")
+    print("Cinematic thumbnail created successfully.")
+    print("Thumbnail:", THUMBNAIL_FILE)
+    print("Headline:", headline)
 
 
 # ============================================================
