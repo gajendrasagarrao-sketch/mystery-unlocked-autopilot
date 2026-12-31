@@ -19,7 +19,11 @@ TEMP = OUTPUT / "tts_temp"
 LANGUAGE = os.environ.get("VIDEO_LANGUAGE", "English").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-TEXT_MODEL = os.environ.get("GEMINI_TEXT_MODEL", "gemini-2.5-flash")
+TEXT_MODEL = os.environ.get(
+    "GEMINI_TEXT_MODEL",
+    "gemini-3.5-flash-lite"
+)
+
 if not GEMINI_API_KEY:
     raise RuntimeError("GEMINI_API_KEY is missing from GitHub Secrets.")
 
@@ -49,6 +53,7 @@ def normalize(text):
 
 
 def generate_json(prompt):
+
     response = client.models.generate_content(
         model=TEXT_MODEL,
         contents=prompt,
@@ -70,6 +75,7 @@ def generate_json(prompt):
 def generate_documentary():
 
     log("Generating documentary narration...")
+    log(f"Using Gemini model: {TEXT_MODEL}")
 
     prompt = f"""
 You are an expert documentary writer for a YouTube channel
@@ -242,7 +248,6 @@ def generate_narration_audio(narration):
         LANGUAGE.lower(), "en"
     )
 
-    # Split narration into manageable chunks.
     sentences = re.split(r"(?<=[.!?])\s+", narration)
 
     chunks = []
@@ -265,7 +270,6 @@ def generate_narration_audio(narration):
     if not chunks:
         raise RuntimeError("No narration text available for audio.")
 
-    # Generate each audio chunk.
     audio_files = []
 
     for index, chunk in enumerate(chunks):
@@ -283,14 +287,12 @@ def generate_narration_audio(narration):
         speech.save(str(mp3_path))
         audio_files.append(mp3_path)
 
-    # Create FFmpeg concat list.
     concat_file = TEMP / "audio_list.txt"
 
     with open(concat_file, "w", encoding="utf-8") as file:
         for audio_file in audio_files:
             file.write(f"file '{audio_file.resolve()}'\n")
 
-    # Join MP3 parts and convert to WAV.
     output_wav = OUTPUT / "narration.wav"
     joined_mp3 = TEMP / "joined.mp3"
 
