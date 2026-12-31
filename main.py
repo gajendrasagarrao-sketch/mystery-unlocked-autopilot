@@ -48,10 +48,6 @@ def clean_json(text):
     return json.loads(text)
 
 
-def normalize(text):
-    return re.sub(r"\s+", " ", text).strip().lower()
-
-
 def generate_json(prompt):
 
     response = client.models.generate_content(
@@ -129,101 +125,171 @@ Return ONLY valid JSON in this format:
 
 
 # ============================================================
-# GENERATE EXACTLY 18 CHRONOLOGICAL SCENES
+# DIVIDE ORIGINAL NARRATION INTO EXACTLY 18 EXCERPTS
+# ============================================================
+
+def split_narration_into_scenes(narration):
+
+    words = list(re.finditer(r"\S+", narration))
+
+    if len(words) < 18:
+        raise RuntimeError("Narration is too short for 18 scenes.")
+
+    total_words = len(words)
+    boundaries = [0]
+
+    for scene_index in range(1, 18):
+
+        target = round(total_words * scene_index / 18)
+
+        minimum = boundaries[-1] + 1
+        maximum = total_words - (18 - scene_index)
+
+        target = max(minimum, min(target, maximum))
+
+        # Prefer ending a scene at a sentence boundary.
+        candidates = []
+
+        search_start = max(minimum, target - 12)
+        search_end = min(maximum, target + 12)
+
+        for position in range(search_start, search_end + 1):
+
+            token = words[position - 1].group()
+
+            if re.search(r'[.!?]["\')\]]*$', token):
+                candidates.append(position)
+
+        if candidates:
+            boundary = min(
+                candidates,
+                key=lambda value: abs(value - target)
+            )
+        else:
+            boundary = target
+
+        boundary = max(minimum, min(boundary, maximum))
+        boundaries.append(boundary)
+
+    boundaries.append(total_words)
+
+    scenes = []
+
+    for index in range(18):
+
+        start_word = boundaries[index]
+        end_word = boundaries[index + 1]
+
+        start_position = words[start_word].start()
+        end_position = words[end_word - 1].end()
+
+        excerpt = narration[start_position:end_position].strip()
+
+        if not excerpt:
+            raise RuntimeError(
+                f"Could not create narration excerpt for scene {index + 1}."
+            )
+
+        scenes.append(excerpt)
+
+    log("Created 18 exact excerpts directly from the narration.")
+
+    return scenes
+
+
+# ============================================================
+# GENERATE EXACTLY 18 CHRONOLOGICAL VISUAL SCENES
 # ============================================================
 
 def generate_scene_plan(model, narration):
 
-    log("Generating improved cinematic visual scene plan...")
+    log("Dividing narration into 18 exact scenes...")
+
+    excerpts = split_narration_into_scenes(narration)
+
+    numbered_excerpts = []
+
+    for index, excerpt in enumerate(excerpts):
+
+        numbered_excerpts.append({
+            "scene_number": index + 1,
+            "narration_excerpt": excerpt
+        })
 
     prompt = f"""
 You are a professional documentary film director
 and visual storyteller for Mystery Unlocked.
 
-Your task is to divide the COMPLETE narration into
-exactly 18 chronological cinematic scenes.
+Create one cinematic visual description for each of
+the 18 supplied narration excerpts.
 
-NARRATION LANGUAGE:
+LANGUAGE:
 {LANGUAGE}
 
 IMPORTANT REQUIREMENTS:
 
-1. Create exactly 18 scenes.
-2. Cover the entire narration from beginning to end.
-3. Keep every scene in chronological order.
-4. Every narration_excerpt must be copied EXACTLY
-   from the supplied narration.
-5. Each excerpt must be a continuous passage.
-6. Each visual_prompt must describe a specific visual
-   that matches its narration excerpt.
-7. Avoid generic ocean, space, or random landscape images
-   unless the narration actually discusses them.
-8. Describe documentary-style realistic visuals.
-9. Include historical locations, people, architecture,
-   objects, maps, and evidence when relevant.
-10. Each visual_prompt should be descriptive and useful
-    for finding relevant stock footage.
+1. Return exactly 18 visual descriptions.
+2. Keep the original scene order.
+3. Do not rewrite, shorten, or change any narration excerpt.
+4. Do not create new narration excerpts.
+5. Each visual_prompt must match its corresponding excerpt.
+6. Describe specific historical locations, people,
+   architecture, objects, maps, and evidence when relevant.
+7. Avoid unrelated generic landscapes or random visuals.
+8. Use realistic documentary-style cinematic imagery.
+9. Each visual_prompt should be detailed and useful
+   for finding relevant stock footage.
 
-Return ONLY valid JSON:
+Return ONLY valid JSON in this format:
 
 {{
   "scenes": [
     {{
       "scene_number": 1,
-      "narration_excerpt": "Exact words copied from narration",
       "visual_prompt": "Detailed cinematic visual description"
     }}
   ]
 }}
 
-NARRATION:
+THE 18 ORIGINAL NARRATION EXCERPTS:
 
-{narration}
+{json.dumps(numbered_excerpts, ensure_ascii=False, indent=2)}
 """
 
     data = generate_json(prompt)
-    scenes = data.get("scenes", [])
 
-    if not isinstance(scenes, list) or len(scenes) != 18:
+    visual_scenes = data.get("scenes", [])
+
+    if not isinstance(visual_scenes, list):
+        raise RuntimeError("Gemini did not return a valid scenes list.")
+
+    if len(visual_scenes) != 18:
         raise RuntimeError(
-            f"Expected exactly 18 scenes, received {len(scenes)}."
+            f"Expected 18 visual descriptions, received {len(visual_scenes)}."
         )
 
-    full_text = normalize(narration)
-    previous_position = -1
+    final_scenes = []
 
-    for index, scene in enumerate(scenes):
+    for index in range(18):
 
-        excerpt = str(scene.get("narration_excerpt", "")).strip()
-        visual = str(scene.get("visual_prompt", "")).strip()
+        visual = str(
+            visual_scenes[index].get("visual_prompt", "")
+        ).strip()
 
-        if not excerpt or not visual:
+        if not visual:
             raise RuntimeError(
-                f"Scene {index + 1} is missing required information."
+                f"Scene {index + 1} has an empty visual description."
             )
 
-        excerpt_normalized = normalize(excerpt)
-        position = full_text.find(excerpt_normalized)
+        final_scenes.append({
+            "scene_number": index + 1,
+            "narration_excerpt": excerpts[index],
+            "visual_prompt": visual
+        })
 
-        if position < 0:
-            raise RuntimeError(
-                f"Scene {index + 1} excerpt does not match narration."
-            )
+    log("Exactly 18 chronological cinematic scenes generated.")
 
-        if position < previous_position:
-            raise RuntimeError(
-                "Scene excerpts are not in chronological order."
-            )
-
-        previous_position = position
-
-        scene["scene_number"] = index + 1
-        scene["narration_excerpt"] = excerpt
-        scene["visual_prompt"] = visual
-
-    log("Exactly 18 chronological scenes generated.")
-
-    return scenes
+    return final_scenes
 
 
 # ============================================================
@@ -290,6 +356,7 @@ def generate_narration_audio(narration):
     concat_file = TEMP / "audio_list.txt"
 
     with open(concat_file, "w", encoding="utf-8") as file:
+
         for audio_file in audio_files:
             file.write(f"file '{audio_file.resolve()}'\n")
 
@@ -355,6 +422,7 @@ def main():
     script_path = OUTPUT / "script.json"
 
     with open(script_path, "w", encoding="utf-8") as file:
+
         json.dump(
             script_data,
             file,
