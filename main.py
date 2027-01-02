@@ -2,6 +2,8 @@
 import os
 import re
 import json
+import time
+import random
 import subprocess
 from pathlib import Path
 
@@ -23,6 +25,13 @@ TEXT_MODEL = os.environ.get(
     "GEMINI_TEXT_MODEL",
     "gemini-3.5-flash-lite"
 )
+
+FALLBACK_MODEL = os.environ.get(
+    "GEMINI_FALLBACK_MODEL",
+    "gemini-3.5-flash"
+)
+
+MAX_RETRIES = 5
 
 if not GEMINI_API_KEY:
     raise RuntimeError("GEMINI_API_KEY is missing from GitHub Secrets.")
@@ -48,20 +57,138 @@ def clean_json(text):
     return json.loads(text)
 
 
-def generate_json(prompt):
+def is_temporary_error(error):
+    """Identify temporary Gemini service and rate-limit errors."""
 
-    response = client.models.generate_content(
-        model=TEXT_MODEL,
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json"
-        }
+    code = (
+        getattr(error, "code", None)
+        or getattr(error, "status_code", None)
     )
 
-    if not response.text:
-        raise RuntimeError("Gemini returned an empty response.")
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        code = None
 
-    return clean_json(response.text)
+    message = str(error).lower()
+
+    temporary_codes = (408, 429, 500, 502, 503, 504)
+
+    if code in temporary_codes:
+        return True
+
+    temporary_messages = (
+        "503",
+        "429",
+        "500",
+        "502",
+        "504",
+        "unavailable",
+        "high demand",
+        "resource exhausted",
+        "rate limit",
+        "temporarily unavailable",
+        "internal server error",
+        "deadline exceeded",
+        "timed out",
+        "timeout",
+    )
+
+    return any(term in message for term in temporary_messages)
+
+
+def generate_with_retries(prompt, model_name):
+
+    for attempt in range(1, MAX_RETRIES + 1):
+
+        try:
+            log(
+                f"Gemini request using {model_name} "
+                f"(attempt {attempt}/{MAX_RETRIES})"
+            )
+
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json"
+                }
+            )
+
+            if not response.text:
+                raise RuntimeError("Gemini returned an empty response.")
+
+            return response.text
+
+        except Exception as error:
+
+            if not is_temporary_error(error):
+                raise
+
+            if attempt == MAX_RETRIES:
+                log(
+                    f"{model_name} failed after "
+                    f"{MAX_RETRIES} attempts."
+                )
+                raise
+
+            delay = min(15 * (2 ** (attempt - 1)), 120)
+            delay += random.randint(1, 10)
+
+            log(
+                f"Temporary Gemini error: {error}. "
+                f"Retrying in {delay} seconds."
+            )
+
+            time.sleep(delay)
+
+    raise RuntimeError("Gemini retry attempts exhausted.")
+
+
+def generate_json(prompt):
+
+    models = [TEXT_MODEL]
+
+    if FALLBACK_MODEL and FALLBACK_MODEL != TEXT_MODEL:
+        models.append(FALLBACK_MODEL)
+
+    last_error = None
+
+    for model_name in models:
+
+        try:
+            raw_text = generate_with_retries(
+                prompt,
+                model_name
+            )
+
+            data = clean_json(raw_text)
+
+            if not isinstance(data, dict):
+                raise RuntimeError(
+                    "Gemini response is not a valid JSON object."
+                )
+
+            log(f"Successfully generated JSON using {model_name}.")
+
+            return data
+
+        except Exception as error:
+
+            last_error = error
+
+            if not is_temporary_error(error):
+                raise
+
+            log(
+                f"Model {model_name} unavailable. "
+                "Checking next available model."
+            )
+
+    raise RuntimeError(
+        "All Gemini models failed after retries. "
+        f"Last error: {last_error}"
+    )
 
 
 # ============================================================
@@ -71,7 +198,8 @@ def generate_json(prompt):
 def generate_documentary():
 
     log("Generating documentary narration...")
-    log(f"Using Gemini model: {TEXT_MODEL}")
+    log(f"Primary Gemini model: {TEXT_MODEL}")
+    log(f"Fallback Gemini model: {FALLBACK_MODEL}")
 
     prompt = f"""
 You are an expert documentary writer for a YouTube channel
