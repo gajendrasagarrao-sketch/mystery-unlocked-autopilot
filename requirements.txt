@@ -8,3 +8,4 @@ Pillow
 python-dotenv
 faster-whisper
 gTTS
+av>=11,<19
