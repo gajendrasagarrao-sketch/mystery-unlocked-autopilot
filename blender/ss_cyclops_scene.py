@@ -11,7 +11,9 @@ from mathutils import Vector
 ROOT = os.getcwd()
 OUT_DIR = os.path.join(ROOT, "output", "3d-test")
 os.makedirs(OUT_DIR, exist_ok=True)
-VIDEO_PATH = os.path.join(OUT_DIR, "ss_cyclops_3d.mp4")
+FRAME_DIR = os.path.join(OUT_DIR, "frames")
+os.makedirs(FRAME_DIR, exist_ok=True)
+FRAME_PREFIX = os.path.join(FRAME_DIR, "frame_")
 
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete(use_global=False)
@@ -173,11 +175,9 @@ scene.render.resolution_x = 960
 scene.render.resolution_y = 540
 scene.render.resolution_percentage = 75
 scene.render.fps = 24
-scene.render.image_settings.file_format = "FFMPEG"
-scene.render.ffmpeg.format = "MPEG4"
-scene.render.ffmpeg.codec = "H264"
-scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
-scene.render.filepath = VIDEO_PATH
+scene.render.image_settings.file_format = "PNG"
+scene.render.image_settings.color_mode = "RGB"
+scene.render.filepath = FRAME_PREFIX
 scene.render.use_file_extension = True
 scene.render.film_transparent = False
 scene.render.image_settings.color_mode = "RGB"
@@ -196,6 +196,6 @@ for obj in (camera, water):
                 key.interpolation = "BEZIER"
 
 scene.frame_set(1)
-print("Rendering original SS Cyclops 3D test to:", VIDEO_PATH)
+print("Rendering original SS Cyclops 3D frames to:", FRAME_DIR)
 bpy.ops.render.render(animation=True)
-print("3D TEST RENDER COMPLETE:", VIDEO_PATH)
+print("3D TEST FRAME RENDER COMPLETE:", FRAME_DIR)
