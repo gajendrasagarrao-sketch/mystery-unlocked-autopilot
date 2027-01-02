@@ -32,13 +32,27 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-dejavu-core fontconfig
+          sudo fc-cache -f
+          ffmpeg -version
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: |
+          python -m py_compile main.py
 
       - name: Generate script and narration
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python main.py
+        run: |
+          python -u main.py
 
       - name: Save test files
         uses: actions/upload-artifact@v4
@@ -48,3 +62,4 @@ jobs:
             output/script.json
             output/narration.wav
           if-no-files-found: error
+          retention-days: 7
