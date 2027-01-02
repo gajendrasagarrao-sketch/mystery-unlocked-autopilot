@@ -9,7 +9,7 @@ permissions:
 jobs:
   render-3d-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout isolated 3D test branch
@@ -32,7 +32,7 @@ jobs:
       - name: Encode rendered frames to MP4
         run: |
           test -n "$(find output/3d-test/frames -maxdepth 1 -name 'frame_*.png' -print -quit)"
-          ffmpeg -y -framerate 24 -i output/3d-test/frames/frame_%04d.png -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart output/3d-test/ss_cyclops_3d.mp4
+          ffmpeg -y -framerate 24 -i output/3d-test/frames/frame_%04d.png -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -preset veryfast -pix_fmt yuv420p -crf 20 -movflags +faststart output/3d-test/ss_cyclops_3d.mp4
 
       - name: Verify rendered video
         run: |
