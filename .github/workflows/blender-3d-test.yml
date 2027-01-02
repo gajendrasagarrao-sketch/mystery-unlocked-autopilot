@@ -1,0 +1,42 @@
+name: Mystery Unlocked - Blender 3D Scene Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render-3d-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout isolated 3D test branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/blender-3d-scene-test
+
+      - name: Install Blender and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender ffmpeg
+          blender --version
+          ffmpeg -version
+
+      - name: Render original SS Cyclops 3D scene
+        run: |
+          blender -b -t 2 --python blender/ss_cyclops_scene.py
+
+      - name: Verify rendered video
+        run: |
+          test -s output/3d-test/ss_cyclops_3d.mp4
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 output/3d-test/ss_cyclops_3d.mp4
+
+      - name: Upload 3D test video
+        uses: actions/upload-artifact@v4
+        with:
+          name: ss-cyclops-3d-test
+          path: output/3d-test/ss_cyclops_3d.mp4
+          if-no-files-found: error
+          retention-days: 7
