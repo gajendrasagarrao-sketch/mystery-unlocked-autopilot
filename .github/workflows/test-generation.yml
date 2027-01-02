@@ -78,12 +78,13 @@ jobs:
 
           python - <<'PY'
           import json
+          import re
           import hashlib
           from pathlib import Path
           from datetime import datetime, timezone
 
-          script_path = Path("output/script.json")
           history_path = Path("data/topic_history.json")
+          script_path = Path("output/script.json")
 
           with open(script_path, "r", encoding="utf-8") as f:
               script = json.load(f)
@@ -92,12 +93,16 @@ jobs:
           narration = script["narration"].strip()
           category = script.get("category", "History")
 
+          normalized = re.sub(
+              r"\s+", " ", narration.lower()
+          ).strip()
+
           record = {
               "title": title,
               "category": category,
               "narration": narration,
               "narration_sha256": hashlib.sha256(
-                  narration.lower().encode("utf-8")
+                  normalized.encode("utf-8")
               ).hexdigest(),
               "published_at": datetime.now(
                   timezone.utc
@@ -113,9 +118,26 @@ jobs:
           if not isinstance(history, list):
               raise RuntimeError("Topic history file is invalid.")
 
+          legacy_title = (
+              "The Vanishing Colony of Roanoke: "
+              "America's First Ghost Story"
+          )
+
+          if not any(
+              item.get("title", "").casefold()
+              == legacy_title.casefold()
+              for item in history
+          ):
+              history.append({
+                  "title": legacy_title,
+                  "category": "Historical Mystery",
+                  "legacy_record": True
+              })
+
           history = [
               item for item in history
-              if item.get("title", "").casefold() != title.casefold()
+              if item.get("title", "").casefold()
+              != title.casefold()
           ]
 
           history.append(record)
@@ -124,8 +146,8 @@ jobs:
           with open(history_path, "w", encoding="utf-8") as f:
               json.dump(history, f, ensure_ascii=False, indent=2)
 
-          print(f"Saved published topic: {title}")
-          print(f"Topics remembered: {len(history)}")
+          print("Saved published topic:", title)
+          print("Topics remembered:", len(history))
           PY
 
           git config user.name "github-actions[bot]"
@@ -133,13 +155,11 @@ jobs:
 
           git add data/topic_history.json
 
-          if git diff --cached --quiet; then
-            echo "No topic history changes."
-          else
-            git pull --rebase origin "$GITHUB_REF_NAME"
-            git add data/topic_history.json
+          if ! git diff --cached --quiet; then
             git commit -m "Save published documentary topic history"
             git push origin "HEAD:$GITHUB_REF_NAME"
+          else
+            echo "No topic history changes."
           fi
 
       - name: Save generated files
