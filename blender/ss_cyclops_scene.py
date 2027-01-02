@@ -188,13 +188,7 @@ scene.camera.data.dof.use_dof = True
 scene.camera.data.dof.focus_object = hull
 scene.camera.data.dof.aperture_fstop = 8.0
 
-# Keep animation smooth and deterministic.
-for obj in (camera, water):
-    if obj.animation_data and obj.animation_data.action:
-        for fcurve in obj.animation_data.action.fcurves:
-            for key in fcurve.keyframe_points:
-                key.interpolation = "BEZIER"
-
+# Blender 5 uses layered animation actions; retain its default smooth interpolation.
 scene.frame_set(1)
 print("Rendering original SS Cyclops 3D frames to:", FRAME_DIR)
 bpy.ops.render.render(animation=True)
